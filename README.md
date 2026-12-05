@@ -28,7 +28,7 @@ You can do the following from the two pages.
 
 ## Tests
 
-GitHub Actions runs these commands on Ubuntu for every push and every pull request. The workflow file is `.github/workflows/ci.yml`.
+`.github/workflows/ci.yml` runs these commands on Ubuntu when you push the branch or open a pull request.
 
 From the repository root:
 
