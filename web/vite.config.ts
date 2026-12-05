@@ -34,6 +34,7 @@ export default defineConfig({
       input: {
         desktop: resolve(root, "index.html"),
         phone: resolve(root, "phone.html"),
+        vr: resolve(root, "vr.html"),
       },
     },
   },

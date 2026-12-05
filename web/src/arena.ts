@@ -99,9 +99,8 @@ export function arenaSegments(
         segments.push(...triad(sample.position, sample.rotation, AXIS_M));
         continue;
       }
-      if (sample.positions.length >= 2) {
-        segments.push({ kind: "lines", color: ROD_LINE, positions: flatPositions(sample.positions) });
-      }
+      const line = spans(sample.positions);
+      if (line.length >= 6) segments.push({ kind: "lines", color: ROD_LINE, positions: line });
       for (let index = 0; index < sample.positions.length; index += 1) {
         const position = sample.positions[index];
         const rotation = sample.rotations[index];
@@ -185,6 +184,17 @@ function pushPoints(segments: ArenaSegment[], color: Rgba, positions: number[]):
 function flatPositions(points: readonly Vec3[]): number[] {
   const positions: number[] = [];
   for (const point of points) positions.push(point[0], point[1], point[2]);
+  return positions;
+}
+
+function spans(points: readonly Vec3[]): number[] {
+  const positions: number[] = [];
+  for (let index = 0; index + 1 < points.length; index += 1) {
+    const start = points[index];
+    const end = points[index + 1];
+    if (!start || !end) continue;
+    positions.push(start[0], start[1], start[2], end[0], end[1], end[2]);
+  }
   return positions;
 }
 

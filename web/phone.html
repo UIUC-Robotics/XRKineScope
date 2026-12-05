@@ -7,6 +7,13 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      if (navigator.xr && typeof navigator.xr.isSessionSupported === "function") {
+        navigator.xr.isSessionSupported("immersive-vr").then(function (supported) {
+          if (supported) location.replace("/vr.html");
+        });
+      }
+    </script>
     <script type="module" src="/src/phone.tsx"></script>
   </body>
 </html>

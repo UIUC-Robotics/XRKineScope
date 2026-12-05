@@ -89,6 +89,28 @@ it("omits a camera-frame point cloud", () => {
   expect(drawn.some((segment) => hasPoint(segment.positions, [9, 8, 7]))).toBe(false);
 });
 
+it("joins a longer pose field into line pairs", () => {
+  const field: SceneSample = {
+    stream: "rod/main",
+    source: "lab",
+    frame: "mocap_world",
+    kind: "pose_field",
+    positions: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    rotations: [
+      [0, 0, 0, 1],
+      [0, 0, 0, 1],
+      [0, 0, 0, 1],
+    ],
+  };
+  const drawn = arenaSegments([], [field], { origin: false, bodies: false, markers: false, sent: true });
+  const line = drawn.find((segment) => segment.kind === "lines" && segment.positions.length === 12);
+  expect(line?.positions).toEqual([0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0]);
+});
+
 it("draws a pose field centerline through both stations", () => {
   const drawn = arenaSegments([], [rod], { origin: false, bodies: false, markers: false, sent: true });
   const line = drawn.find(

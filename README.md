@@ -71,6 +71,14 @@ Hold the phone at one angle and tap **Collect**. The page freezes that frame and
 
 Tap **Complete**. With at least 4 confirmed views, the page solves the lens and writes `web/calibration-cache.json`. The next run loads that file until a later calibration replaces it. Completing with fewer than 4 views leaves the previous file unchanged.
 
+## VR arena
+
+On a headset, open the same `https` address printed for the phone. When that browser can start a VR session, the phone page switches to the arena.
+
+Pick the rigid body taped to the headset. **Enter arena** starts the view once that body's VRPN pose has arrived. The body origin is the view origin. Motive is Y-up meters, and the headset floor uses that up axis. The view draws Origin, Rigid bodies, Marker positions, and Stream. A sample with frame `camera` is left out.
+
+On a desktop browser with a headset attached, open `/vr.html`.
+
 ## Pair anchors on the computer
 
 Leave the phone fixed. The computer picture is the phone frame with the saved lens removed. Open the printed http address. The page listens to Motive's NatNet multicast `239.255.42.99:1511` and lists those markers. The set named `all` is omitted because it repeats the others. Unlabeled markers are listed too.

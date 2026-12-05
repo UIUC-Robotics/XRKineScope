@@ -449,3 +449,46 @@ button.marker.on:hover:not(:disabled) {
   background: #eceae4;
   color: #15161a;
 }
+
+.aside a {
+  color: #f4f4f6;
+}
+
+.arena {
+  box-sizing: border-box;
+  min-height: 100dvh;
+  max-width: 28rem;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
+
+.arena h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.arena > label {
+  color: #f4f4f6;
+  font-size: 16px;
+}
+
+.arena select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #34363f;
+  border-radius: 6px;
+  background: #17181d;
+  color: #f4f4f6;
+  font: 16px/1.2 system-ui, sans-serif;
+}
+
+.arena-canvas {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+  pointer-events: none;
+}

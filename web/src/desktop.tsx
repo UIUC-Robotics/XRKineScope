@@ -609,6 +609,7 @@ function DesktopApp() {
           <PanelGlyph open />
           Hide panel
         </button>
+        <a href="/vr.html">VR arena</a>
         <p className="count">Cameras</p>
         {links.length === 0 ? <p className="status">No camera connected.</p> : null}
         <ul className="markers">
