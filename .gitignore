@@ -238,3 +238,6 @@ web/extrinsic.json
 web/extrinsic.json.tmp
 captures/
 .impeccable
+AGENTS.md
+
+legacy/
