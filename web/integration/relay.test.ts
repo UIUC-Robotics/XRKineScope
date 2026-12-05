@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync } from "node:fs";
+import { request, type IncomingHttpHeaders } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import WebSocket from "ws";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
@@ -78,6 +80,25 @@ it("lists the host and the saved cameras", async () => {
   expect(host.httpsPort).toEqual(expect.any(Number));
   const cameras = await readJson(`http://127.0.0.1:${httpPort}/api/cameras`);
   expect(Array.isArray(cameras.cameras)).toBe(true);
+});
+
+it("revalidates opencv.js and gzips it when the client accepts gzip", async () => {
+  const url = `http://127.0.0.1:${httpPort}/opencv.js`;
+  const identity = await httpGet(url, { "accept-encoding": "identity" });
+  expect(identity.status).toBe(200);
+  const etag = headerText(identity.headers.etag);
+  expect(etag.length).toBeGreaterThan(0);
+  expect(identity.body.length).toBeGreaterThan(1_000_000);
+
+  const revalidated = await httpGet(url, { "accept-encoding": "identity", "if-none-match": etag });
+  expect(revalidated.status).toBe(304);
+  expect(revalidated.body.length).toBe(0);
+  expect(revalidated.headers["content-encoding"]).toBeUndefined();
+
+  const gzipped = await httpGet(url, { "accept-encoding": "gzip" });
+  expect(gzipped.status).toBe(200);
+  expect(headerText(gzipped.headers["content-encoding"])).toBe("gzip");
+  expect(gunzipSync(gzipped.body).subarray(0, 32).equals(identity.body.subarray(0, 32))).toBe(true);
 });
 
 it("tells the desktop when a photo has no phone, then delivers the command", async () => {
@@ -178,6 +199,31 @@ async function readJson(url: string): Promise<Record<string, unknown>> {
   const body: unknown = await res.json();
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("body is not an object");
   return body as Record<string, unknown>;
+}
+
+function httpGet(url: string, headers: Record<string, string>): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = request(url, { headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) });
+      });
+    });
+    req.setTimeout(15_000, () => {
+      req.destroy(new Error(`request timed out ${url}`));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+function headerText(value: string | string[] | undefined): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value[0] ?? "";
+  return "";
 }
 
 function openSocket(url: string): Promise<WebSocket> {

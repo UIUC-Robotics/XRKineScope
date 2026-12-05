@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
-import { createReadStream, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
@@ -8,6 +8,7 @@ import type { Duplex } from "node:stream";
 import { createServer as createHttps } from "node:https";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { createGzip } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { Plugin } from "vite";
@@ -157,14 +158,38 @@ export function xrkDev(): Plugin {
 function serveOpenCv(req: IncomingMessage, res: ServerResponse): boolean {
   if (req.method !== "GET" && req.method !== "HEAD") return false;
   if (pathname(req.url) !== "/opencv.js") return false;
+  const info = statSync(opencvPath);
+  const token = `${info.size}-${info.mtimeMs}`;
+  const gzip = headerValue(req.headers["accept-encoding"]).toLowerCase().includes("gzip");
+  const etag = gzip ? `${token}-gzip` : token;
   res.setHeader("content-type", "text/javascript; charset=utf-8");
   res.setHeader("cache-control", "no-cache");
+  res.setHeader("vary", "accept-encoding");
+  res.setHeader("etag", `"${etag}"`);
+  if (noneMatch(headerValue(req.headers["if-none-match"]), etag)) {
+    res.statusCode = 304;
+    res.end();
+    return true;
+  }
+  if (gzip) res.setHeader("content-encoding", "gzip");
   if (req.method === "HEAD") {
     res.end();
     return true;
   }
-  createReadStream(opencvPath).pipe(res);
+  const file = createReadStream(opencvPath);
+  if (gzip) file.pipe(createGzip()).pipe(res);
+  else file.pipe(res);
   return true;
+}
+
+function noneMatch(header: string, etag: string): boolean {
+  for (const part of header.split(",")) {
+    let value = part.trim();
+    if (value.startsWith("W/")) value = value.slice(2).trim();
+    if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) value = value.slice(1, -1);
+    if (value === etag) return true;
+  }
+  return false;
 }
 
 function rewritePhoneRoot(req: IncomingMessage, port: number): void {
