@@ -131,7 +131,7 @@ export function parseTake(value: unknown): TakeRequest | null {
     if (camera && camera !== folder) return null;
     camera = folder;
   }
-  const hasLook = "contrast" in value || "opacity" in value || "debug" in value;
+  const hasLook = "contrast" in value || "opacity" in value || "debug" in value || "stream" in value;
   const look = hasLook ? readLook(value) : null;
   if (hasLook && !look) return null;
   let overlay: string | null = null;

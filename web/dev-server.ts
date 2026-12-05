@@ -595,7 +595,13 @@ function accept(relay: Relay, socket: WebSocket) {
       if (route.kind === "command") {
         const outbound = JSON.stringify(
           route.look
-            ? { command: route.command, contrast: route.look.contrast, opacity: route.look.opacity, debug: route.look.debug }
+            ? {
+                command: route.command,
+                contrast: route.look.contrast,
+                opacity: route.look.opacity,
+                debug: route.look.debug,
+                stream: route.look.stream,
+              }
             : { command: route.command },
         );
         let sent = false;

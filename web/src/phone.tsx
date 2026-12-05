@@ -65,7 +65,8 @@ function PhoneApp() {
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
   const [figureOpacity, setFigureOpacity] = useState(1);
-  const lookRef = useRef<PictureLook>({ contrast: 1, opacity: 1, debug: false });
+  const [streamOn, setStreamOn] = useState(true);
+  const lookRef = useRef<PictureLook>({ contrast: 1, opacity: 1, debug: false, stream: true });
   const [motion, setMotion] = useState<string | null>(null);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
@@ -309,12 +310,16 @@ function PhoneApp() {
       if (width === 0 || height === 0) return;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
+      if (!streamOn) {
+        canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
       paintDebug(canvas, figureOpacity);
     };
     paint();
     video.addEventListener("resize", paint);
     return () => video.removeEventListener("resize", paint);
-  }, [glance, figureOpacity]);
+  }, [glance, figureOpacity, streamOn]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -629,14 +634,17 @@ function PhoneApp() {
   function holdLook(look: PictureLook) {
     lookRef.current = look;
     setFigureOpacity(look.opacity);
+    setStreamOn(look.stream);
   }
 
   function savedLook(): PictureLook {
     const look = lookRef.current;
+    const figures = look.debug || motionRef.current.glance === "items";
     return {
       contrast: look.contrast,
       opacity: look.opacity,
-      debug: look.debug || motionRef.current.glance === "items",
+      debug: figures && look.stream,
+      stream: look.stream,
     };
   }
 

@@ -17,6 +17,7 @@ export type PictureLook = {
   readonly contrast: number;
   readonly opacity: number;
   readonly debug: boolean;
+  readonly stream: boolean;
 };
 
 export type TextRoute =
@@ -46,10 +47,11 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   const contrast = value.contrast;
   const opacity = value.opacity;
   const debug = value.debug;
+  const stream = value.stream;
   if (typeof contrast !== "number" || !Number.isFinite(contrast) || contrast < 0 || contrast > 2) return null;
   if (typeof opacity !== "number" || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) return null;
-  if (typeof debug !== "boolean") return null;
-  return { contrast, opacity, debug };
+  if (typeof debug !== "boolean" || typeof stream !== "boolean") return null;
+  return { contrast, opacity, debug, stream };
 }
 
 export function parseLook(text: string): PictureLook | null {
@@ -62,7 +64,7 @@ export function parseCommand(text: string): { command: CaptureCommand; camera: s
   const value = readObject(text);
   if (!value) return null;
   if (value.command !== "photo" && value.command !== "record") return null;
-  const hasLook = "contrast" in value || "opacity" in value || "debug" in value;
+  const hasLook = "contrast" in value || "opacity" in value || "debug" in value || "stream" in value;
   const look = hasLook ? readLook(value) : null;
   if (hasLook && !look) return null;
   if (value.camera === undefined) return { command: value.command, camera: null, look };

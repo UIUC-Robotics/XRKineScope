@@ -50,6 +50,26 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
   const frame = rgbFrame(readFileSync(clipPath), clipPath.endsWith(".mp4") ? "mp4" : "webm");
   expect(grayFraction(frame)).toBeGreaterThan(0.85);
   expect(debugRedCount(frame)).toBeGreaterThan(20);
+
+  await page.getByRole("switch", { name: "Stream" }).uncheck();
+  await expect.poll(() => picture.evaluate(redInk)).toBe(0);
+  const quietBefore = captureNames("clip-");
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(phone.getByRole("button", { name: "Stop" })).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.getByRole("button", { name: "Stop" }).click();
+  let quietPath = "";
+  await expect.poll(() => {
+    quietPath = newestCapture("clip-", quietBefore);
+    if (!quietPath) return 0;
+    try {
+      return grayFraction(rgbFrame(readFileSync(quietPath), quietPath.endsWith(".mp4") ? "mp4" : "webm"));
+    } catch {
+      return 0;
+    }
+  }).toBeGreaterThan(0.85);
+  const quiet = rgbFrame(readFileSync(quietPath), quietPath.endsWith(".mp4") ? "mp4" : "webm");
+  expect(debugRedCount(quiet)).toBe(0);
   await phone.close();
 });
 
@@ -119,6 +139,21 @@ async function seedLens(request: APIRequestContext, camera: string, width: numbe
     },
   });
   expect(saved.ok()).toBeTruthy();
+}
+
+function redInk(node: Element): number {
+  const canvas = node as HTMLCanvasElement;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || canvas.width < 2) return 0;
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  let reds = 0;
+  for (let index = 0; index < data.length; index += 16) {
+    const red = data[index]!;
+    const green = data[index + 1]!;
+    const blue = data[index + 2]!;
+    if (red > 180 && red > green + 40 && red > blue + 40) reds += 1;
+  }
+  return reds;
 }
 
 function graySpread(node: Element): number {

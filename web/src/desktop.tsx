@@ -89,6 +89,8 @@ function DesktopApp() {
   opacityRef.current = dataOpacity;
   const contrastRef = useRef(contrast);
   contrastRef.current = contrast;
+  const streamRef = useRef(showStream);
+  streamRef.current = showStream;
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
@@ -339,7 +341,7 @@ function DesktopApp() {
       cache,
       extrinsic,
       freeze ? null : markers,
-      glance === "items" ? [...(freeze ? [] : samples), ...debugFigures()] : freeze ? [] : samples,
+      glance === "items" && showStream ? [...(freeze ? [] : samples), ...debugFigures()] : freeze ? [] : samples,
       { origin: showOrigin, bodies: showBodies, markers: showMarkers, external: showStream },
       glance === "items",
     );
@@ -367,7 +369,7 @@ function DesktopApp() {
     const ws = linkRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify(currentLook()));
-  }, [dataOpacity, contrast, glance]);
+  }, [dataOpacity, contrast, glance, showStream]);
 
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
@@ -383,6 +385,7 @@ function DesktopApp() {
       contrast: contrastRef.current,
       opacity: opacityRef.current,
       debug: glanceRef.current === "items",
+      stream: streamRef.current,
     };
   }
 
