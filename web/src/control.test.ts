@@ -12,11 +12,21 @@ it("forwards a desktop capture command to the phone", () => {
     kind: "command",
     command: "photo",
     camera: null,
+    look: null,
   });
   expect(textRoute("desktop", JSON.stringify({ command: "record", camera: "phone-a" }))).toEqual({
     kind: "command",
     command: "record",
     camera: "phone-a",
+    look: null,
+  });
+  expect(
+    textRoute("desktop", JSON.stringify({ command: "photo", camera: "phone-a", contrast: 0, opacity: 1, debug: true })),
+  ).toEqual({
+    kind: "command",
+    command: "photo",
+    camera: "phone-a",
+    look: { contrast: 0, opacity: 1, debug: true },
   });
   expect(textRoute(null, JSON.stringify({ command: "photo" }))).toEqual({ kind: "drop" });
   expect(textRoute("phone", JSON.stringify({ command: "record" }))).toEqual({ kind: "drop" });
@@ -33,6 +43,12 @@ it("forwards a phone capture note to the desktop", () => {
     kind: "note",
     note: { motion: "samples 1" },
   });
+  expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false }))).toEqual({
+    kind: "look",
+    look: { contrast: 0, opacity: 0.4, debug: false },
+  });
+  expect(textRoute("desktop", JSON.stringify({ opacity: 0.4 }))).toEqual({ kind: "drop" });
+  expect(textRoute("phone", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false }))).toEqual({ kind: "drop" });
   expect(
     textRoute("phone", JSON.stringify({ recording: true, date: 10, takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f" })),
   ).toEqual({

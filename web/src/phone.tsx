@@ -3,9 +3,10 @@ import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { phoneReconnectMs } from "./link";
-import { parseCommand } from "./control";
+import { parseCommand, parseLook, type PictureLook } from "./control";
 import { formatMotion, motionSample } from "./motion";
 import { debugFigures, projectSent, type SentDraw } from "./scene";
+import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
   DEFAULT_BOARD,
@@ -63,6 +64,8 @@ function PhoneApp() {
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
+  const [figureOpacity, setFigureOpacity] = useState(1);
+  const lookRef = useRef<PictureLook>({ contrast: 1, opacity: 1, debug: false });
   const [motion, setMotion] = useState<string | null>(null);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
@@ -195,7 +198,13 @@ function PhoneApp() {
       ws.onmessage = (event) => {
         if (typeof event.data !== "string") return;
         const command = parseCommand(event.data);
-        if (command) commands.current(command.command);
+        if (command) {
+          if (command.look) holdLook(command.look);
+          commands.current(command.command);
+          return;
+        }
+        const look = parseLook(event.data);
+        if (look) holdLook(look);
       };
       ws.onclose = (event) => {
         if (!alive || socket !== ws) return;
@@ -300,12 +309,12 @@ function PhoneApp() {
       if (width === 0 || height === 0) return;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
-      paintDebug(canvas);
+      paintDebug(canvas, figureOpacity);
     };
     paint();
     video.addEventListener("resize", paint);
     return () => video.removeEventListener("resize", paint);
-  }, [glance]);
+  }, [glance, figureOpacity]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -406,7 +415,9 @@ function PhoneApp() {
     }
     try {
       const straight = await undistortImageData(image, cache);
-      const blob = await imageJpeg(straight, 0.92);
+      const look = savedLook();
+      applyContrast(straight.data, look.contrast);
+      const blob = await imageJpeg(straight, 0.92, look.debug && look.opacity > 0 ? strokePx(video, straight.width, straight.height) : 0, look.opacity);
       if (!blob) {
         tell({ status: "Could not save the image." });
         return;
@@ -527,14 +538,24 @@ function PhoneApp() {
         tell({ status: "Could not save the clip." });
         return;
       }
+      const look = savedLook();
+      const overlay = look.debug && look.opacity > 0 ? await debugPng(videoRef.current, look.opacity) : null;
       const noted = await fetch("/api/takes", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current }),
+        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, overlay }),
       });
       const body = noted.ok ? await readJson(noted) : null;
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
-      tell({ status: data ? "Saved clip with data." : "Saved the camera clip." });
+      const baked = isRecord(body) ? body.look : null;
+      tell({
+        status:
+          baked === false
+            ? "Could not apply the picture look."
+            : data
+              ? "Saved clip with data."
+              : "Saved the camera clip.",
+      });
     } catch (caught) {
       tell({ status: errorText(caught) });
     }
@@ -603,6 +624,20 @@ function PhoneApp() {
     setReview(null);
     setStatus(null);
     dispatch({ type: "stop" });
+  }
+
+  function holdLook(look: PictureLook) {
+    lookRef.current = look;
+    setFigureOpacity(look.opacity);
+  }
+
+  function savedLook(): PictureLook {
+    const look = lookRef.current;
+    return {
+      contrast: look.contrast,
+      opacity: look.opacity,
+      debug: look.debug || motionRef.current.glance === "items",
+    };
   }
 
   commands.current = (command) => {
@@ -730,7 +765,7 @@ function PhoneApp() {
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
       {glance === "items" ? (
-        <canvas ref={itemsRef} className="still" role="img" aria-label="Debug figures" style={{ pointerEvents: "none" }} />
+        <canvas ref={itemsRef} className="figures" role="img" aria-label="Debug figures" />
       ) : null}
       <div className="bar phone">
         {review ? (
@@ -834,13 +869,14 @@ function videoImage(video: HTMLVideoElement): ImageData | null {
   return ctx.getImageData(0, 0, width, height);
 }
 
-function imageJpeg(image: ImageData, quality: number): Promise<Blob | null> {
+function imageJpeg(image: ImageData, quality: number, px = 0, opacity = 0): Promise<Blob | null> {
   const canvas = document.createElement("canvas");
   canvas.width = image.width;
   canvas.height = image.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return Promise.resolve(null);
   ctx.putImageData(image, 0, 0);
+  if (px > 0 && opacity > 0) drawDebug(ctx, opacity, px);
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
   });
@@ -978,9 +1014,55 @@ function captureUrl(kind: "photos" | "clips", camera: string): string {
 
 const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 
-function paintDebug(canvas: HTMLCanvasElement) {
+function strokePx(video: HTMLVideoElement, width: number, height: number): number {
+  const rect = video.getBoundingClientRect();
+  const shown = Math.min(rect.width / width, rect.height / height);
+  return 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
+}
+
+function debugPng(video: HTMLVideoElement | null, opacity: number): Promise<string | null> {
+  if (!video || opacity <= 0) return Promise.resolve(null);
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (width === 0 || height === 0) return Promise.resolve(null);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  paintDebug(canvas, opacity, strokePx(video, width, height));
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        resolve(null);
+        return;
+      }
+      void blob.arrayBuffer().then((bytes) => resolve(base64(new Uint8Array(bytes))));
+    }, "image/png");
+  });
+}
+
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(text);
+}
+
+function paintDebug(canvas: HTMLCanvasElement, opacity: number, px = pixelScale(canvas)) {
   const ctx = canvas.getContext("2d");
   if (!ctx || canvas.width === 0 || canvas.height === 0) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawDebug(ctx, opacity, px);
+}
+
+function pixelScale(canvas: HTMLCanvasElement): number {
+  const rect = canvas.getBoundingClientRect();
+  const shown = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+  return 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
+}
+
+function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
+  const canvas = ctx.canvas;
   const focal = Math.max(canvas.width, canvas.height);
   const sent = projectSent(
     { fx: focal, fy: focal, cx: canvas.width / 2, cy: canvas.height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 },
@@ -988,13 +1070,10 @@ function paintDebug(canvas: HTMLCanvasElement) {
     debugFigures(),
     { bodies: true, external: true },
   );
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const rect = canvas.getBoundingClientRect();
-  const shown = Math.min(rect.width / canvas.width, rect.height / canvas.height);
-  const px = 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
+  ctx.save();
+  ctx.globalAlpha = opacity;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.font = `${14 * px}px sans-serif`;
   for (const fin of sent.fins) fillRibbon(ctx, fin.ribbon, DEBUG_AXIS[fin.name]);
   ctx.strokeStyle = "#e6e6e6";
   ctx.lineWidth = 2.5 * px;
@@ -1024,16 +1103,15 @@ function paintDebug(canvas: HTMLCanvasElement) {
   }
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, 2.5 * px);
-    ctx.fillStyle = "#f4f4f6";
-    ctx.fillText(triad.name, triad.origin.u + 8 * px, triad.origin.v - 8 * px);
   }
+  ctx.restore();
 }
 
 function fillRibbon(ctx: CanvasRenderingContext2D, points: SentDraw["dots"], color: string) {
   if (points.length < 3) return;
   tracePixels(ctx, points, true);
   ctx.save();
-  ctx.globalAlpha = 0.3;
+  ctx.globalAlpha *= 0.3;
   ctx.fillStyle = color;
   ctx.fill();
   ctx.restore();

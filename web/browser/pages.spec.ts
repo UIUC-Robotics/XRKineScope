@@ -133,6 +133,7 @@ test.describe("phone motion", () => {
     await expect(lines).toHaveCount(0);
     const figures = page.getByRole("img", { name: "Debug figures" });
     await expect(figures).toBeVisible();
+    await expect(figures).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect.poll(() =>
       figures.evaluate((node) => {
         const canvas = node as HTMLCanvasElement;

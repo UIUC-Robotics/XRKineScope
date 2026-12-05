@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -26,8 +26,8 @@ import {
 import { markersFromNatNet } from "./src/natnet";
 import { rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { VrpnSession } from "./src/vrpn";
-import { burnDots } from "./src/burn";
-import { textRoute } from "./src/control";
+import { bakePicture, burnDots, readRgba } from "./src/burn";
+import { textRoute, type PictureLook } from "./src/control";
 import { dotsForFrame, lensOnFrame, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
@@ -367,11 +367,15 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
     markers,
   };
   await writeFile(jsonPathFor(cameraPath), `${JSON.stringify(sidecar)}\n`);
+  let lookApplied: boolean | null = null;
+  if (take.look && (take.look.contrast !== 1 || (take.look.debug && take.look.opacity > 0))) {
+    lookApplied = await applySavedLook(cameraPath, take.look, take.overlay, take.width, take.height);
+  }
   const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
   const extrinsic = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
   const pose = extrinsic ? parseExtrinsic(extrinsic) : null;
   if (!cache || !pose || markers.length === 0) {
-    sendJson(res, 200, { file: take.file, data: null });
+    sendJson(res, 200, { file: take.file, data: null, look: lookApplied });
     return;
   }
   const dataName = take.file.replace(/\.[^.]+$/, "-data.mp4");
@@ -380,7 +384,41 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
     if (!lens) return [];
     return dotsForFrame(lens, pose.pose, markers, take.frames, phoneDate, serverDate, mediaTimeAt(take.frames, frame, fps));
   });
-  sendJson(res, 200, { file: take.file, data: drawn ? dataName : null });
+  sendJson(res, 200, { file: take.file, data: drawn ? dataName : null, look: lookApplied });
+}
+
+async function applySavedLook(
+  cameraPath: string,
+  look: PictureLook,
+  overlay: string | null,
+  width: number,
+  height: number,
+): Promise<boolean> {
+  if (look.debug && look.opacity > 0 && !overlay) return false;
+  const raw = `${cameraPath}.raw`;
+  try {
+    await stat(raw);
+  } catch (error) {
+    if (!isEnoent(error)) throw error;
+    await copyFile(cameraPath, raw);
+  }
+  const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
+  const temp = join(tmpdir(), `xrk-bake-${Date.now()}${ext}`);
+  let rgba: Uint8Array | null = null;
+  if (overlay && look.debug && look.opacity > 0) {
+    const png = `${temp}.png`;
+    const bytes = Buffer.from(overlay, "base64");
+    if (bytes.length < 8 || bytes[0] !== 0x89) return false;
+    await writeFile(png, bytes);
+    rgba = await readRgba(png, width, height);
+    await rm(png, { force: true });
+    if (!rgba) return false;
+  }
+  const baked = await bakePicture(raw, temp, look.contrast, rgba, width, height);
+  if (!baked) return false;
+  await copyFile(temp, cameraPath);
+  await rm(temp, { force: true });
+  return true;
 }
 
 function jsonPathFor(cameraPath: string): string {
@@ -555,7 +593,11 @@ function accept(relay: Relay, socket: WebSocket) {
         return;
       }
       if (route.kind === "command") {
-        const outbound = JSON.stringify({ command: route.command });
+        const outbound = JSON.stringify(
+          route.look
+            ? { command: route.command, contrast: route.look.contrast, opacity: route.look.opacity, debug: route.look.debug }
+            : { command: route.command },
+        );
         let sent = false;
         for (const [phone, link] of relay.phones) {
           if (route.camera && link.camera !== route.camera) continue;
@@ -565,6 +607,14 @@ function accept(relay: Relay, socket: WebSocket) {
         }
         if (!sent && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ status: "The phone is not connected." }));
+        }
+        return;
+      }
+      if (route.kind === "look") {
+        const outbound = JSON.stringify(route.look);
+        for (const phone of relay.phones.keys()) {
+          if (phone.readyState !== WebSocket.OPEN) continue;
+          phone.send(outbound);
         }
         return;
       }

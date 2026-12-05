@@ -35,6 +35,18 @@ body,
   z-index: 1;
 }
 
+.figures {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  background: none;
+}
+
 .overlay {
   position: absolute;
   z-index: 1;

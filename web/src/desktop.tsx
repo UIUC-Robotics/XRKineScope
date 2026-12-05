@@ -85,6 +85,10 @@ function DesktopApp() {
   const pictureRef = useRef<HTMLCanvasElement | null>(null);
   const lastTap = useRef(0);
   const glanceRef = useRef<Glance>("off");
+  const opacityRef = useRef(dataOpacity);
+  opacityRef.current = dataOpacity;
+  const contrastRef = useRef(contrast);
+  contrastRef.current = contrast;
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
@@ -184,6 +188,7 @@ function DesktopApp() {
       ws.binaryType = "arraybuffer";
       ws.onopen = () => {
         ws.send(JSON.stringify({ role: "desktop" }));
+        ws.send(JSON.stringify(currentLook()));
       };
       ws.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer) {
@@ -358,13 +363,27 @@ function DesktopApp() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    const ws = linkRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify(currentLook()));
+  }, [dataOpacity, contrast, glance]);
+
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
     if (!selected || !ws || ws.readyState !== WebSocket.OPEN) {
       setStatus("The phone is not connected.");
       return;
     }
-    ws.send(JSON.stringify({ command, camera: selected }));
+    ws.send(JSON.stringify({ command, camera: selected, ...currentLook() }));
+  }
+
+  function currentLook() {
+    return {
+      contrast: contrastRef.current,
+      opacity: opacityRef.current,
+      debug: glanceRef.current === "items",
+    };
   }
 
   function spaceSync() {
@@ -885,7 +904,6 @@ function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDra
   const line = 2.5 * px;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.font = `${14 * px}px sans-serif`;
   for (const fin of sent.fins) fillFin(ctx, fin);
   ctx.strokeStyle = "#e6e6e6";
   ctx.lineWidth = line;
@@ -904,9 +922,6 @@ function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDra
   for (const pixel of sent.dots) fillDot(ctx, pixel);
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
-    if (!triad.name) continue;
-    ctx.fillStyle = "#f4f4f6";
-    ctx.fillText(triad.name, triad.origin.u + 8 * px, triad.origin.v - 8 * px);
   }
 }
 
@@ -941,7 +956,6 @@ function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: rea
   const px = 1 / shownScale(ctx.canvas, image.width, image.height);
   ctx.lineCap = "round";
   ctx.lineWidth = 2 * px;
-  ctx.font = `${14 * px}px sans-serif`;
   for (let index = 0; index < bodies.length; index += 1) {
     const body = bodies[index];
     if (!body || body.dots.length === 0) continue;
@@ -967,7 +981,6 @@ function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: rea
       ctx.arc(dot.u, dot.v, 4 * px, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillText(body.name, u + 8 * px, v - 8 * px);
   }
 }
 

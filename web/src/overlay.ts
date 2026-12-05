@@ -1,5 +1,6 @@
 import { projectDistorted, type Lens, type Marker, type Pixel, type Rigid } from "./anchors";
 import { parseCameraId } from "./cameras";
+import { readLook, type PictureLook } from "./control";
 import type { CalibrationCache } from "./session";
 
 export type FrameStamp = { readonly mediaTime: number; readonly date: number };
@@ -15,6 +16,8 @@ export type TakeRequest = {
   readonly frameRate: number | null;
   readonly frames: readonly FrameStamp[];
   readonly camera: string | null;
+  readonly look: PictureLook | null;
+  readonly overlay: string | null;
 };
 
 const FILE_NAME = /^(?:[A-Za-z0-9_-]{1,64}\/)?clip-\d+\.(mp4|webm|mov|ogv)$/;
@@ -128,6 +131,14 @@ export function parseTake(value: unknown): TakeRequest | null {
     if (camera && camera !== folder) return null;
     camera = folder;
   }
+  const hasLook = "contrast" in value || "opacity" in value || "debug" in value;
+  const look = hasLook ? readLook(value) : null;
+  if (hasLook && !look) return null;
+  let overlay: string | null = null;
+  if (value.overlay !== undefined && value.overlay !== null) {
+    if (typeof value.overlay !== "string" || value.overlay.length === 0 || value.overlay.length > 40_000_000) return null;
+    overlay = value.overlay;
+  }
   if (!Array.isArray(value.frames) || value.frames.length > 200_000) return null;
   const frames: FrameStamp[] = [];
   for (const frame of value.frames) {
@@ -144,6 +155,8 @@ export function parseTake(value: unknown): TakeRequest | null {
     frameRate,
     frames,
     camera,
+    look,
+    overlay,
   };
 }
 
