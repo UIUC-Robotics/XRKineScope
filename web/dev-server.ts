@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createReadStream, mkdtempSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createServer as createHttps } from "node:https";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -22,6 +22,7 @@ import {
   type StoredCamera,
 } from "./src/cameras";
 import { markersFromNatNet } from "./src/natnet";
+import { rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { burnDots } from "./src/burn";
 import { textRoute } from "./src/control";
 import { dotsForFrame, lensOnFrame, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
@@ -46,6 +47,10 @@ export function tlsPort(): number {
   return Number(process.env.XRK_TLS_PORT || 8732);
 }
 
+export function ingestPort(): number {
+  return Number(process.env.XRK_INGEST_PORT || 8733);
+}
+
 type TakeLog = {
   phoneDate: number;
   serverDate: number;
@@ -64,6 +69,8 @@ type Relay = {
   phones: Map<WebSocket, PhoneLink>;
   markerText: string | null;
   markerDesktops: Set<WebSocket>;
+  samples: Map<string, SceneSample>;
+  ingestDesktops: Set<WebSocket>;
   takes: Map<string, TakeLog>;
 };
 
@@ -102,8 +109,20 @@ export function xrkDev(): Plugin {
         const port = typeof bound === "object" && bound ? bound.port : httpPort();
         console.log(`xrkinescope http://127.0.0.1:${port}`);
         const natnet = listenNatNet(relay);
+        const ingestHttp = createHttp((_req, res) => {
+          res.writeHead(404);
+          res.end();
+        });
+        attachIngest(ingestHttp, relay);
+        ingestHttp.on("error", (error) => {
+          console.log(`xrkinescope ingest unavailable: ${error.message}`);
+        });
+        ingestHttp.listen(ingestPort(), "0.0.0.0", () => {
+          for (const host of hosts) console.log(`xrkinescope ingest ws://${host}:${ingestPort()}/v1/ingest`);
+        });
         server.httpServer?.on("close", () => {
           natnet.kill();
+          ingestHttp.close();
         });
         if (!certificate) {
           console.log("xrkinescope https unavailable: openssl did not write a certificate");
@@ -471,6 +490,8 @@ function createRelay(): Relay {
     phones: new Map(),
     markerText: null,
     markerDesktops: new Set(),
+    samples: new Map(),
+    ingestDesktops: new Set(),
     takes: new Map(),
   };
 }
@@ -699,6 +720,7 @@ function isDesktopRole(text: string): boolean {
 function attachRelay(server: EventEmitter, relay: Relay, destroyOther: boolean) {
   const cameras = new WebSocketServer({ noServer: true });
   const markers = new WebSocketServer({ noServer: true });
+  const ingest = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const path = (req.url ?? "").split("?")[0];
     if (path === "/camera") {
@@ -713,8 +735,50 @@ function attachRelay(server: EventEmitter, relay: Relay, destroyOther: boolean) 
       });
       return;
     }
+    if (path === "/v1/ingest") {
+      ingest.handleUpgrade(req, socket, head, (ws) => {
+        acceptIngest(relay, ws);
+      });
+      return;
+    }
     if (destroyOther) socket.destroy();
   });
+}
+
+function attachIngest(server: EventEmitter, relay: Relay) {
+  const ingest = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if ((req.url ?? "").split("?")[0] !== "/v1/ingest") {
+      socket.destroy();
+      return;
+    }
+    ingest.handleUpgrade(req, socket, head, (ws) => {
+      acceptIngest(relay, ws);
+    });
+  });
+}
+
+function acceptIngest(relay: Relay, socket: WebSocket) {
+  socket.on("message", (data: RawData, isBinary: boolean) => {
+    if (isBinary) return;
+    const text = toBuffer(data).toString("utf8");
+    if (isDesktopRole(text)) {
+      relay.ingestDesktops.add(socket);
+      if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
+      return;
+    }
+    if (!rememberSample(relay.samples, parseJsonText(text))) return;
+    const message = sceneMessage(relay.samples);
+    for (const desktop of relay.ingestDesktops) {
+      if (desktop.readyState !== WebSocket.OPEN) continue;
+      desktop.send(message);
+    }
+  });
+  const drop = () => {
+    relay.ingestDesktops.delete(socket);
+  };
+  socket.on("close", drop);
+  socket.on("error", drop);
 }
 
 function lanAddresses(): string[] {

@@ -224,9 +224,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Saved frames
-camera-check/out/
-
 # Unattended run trail
 decisions.tsv
 

@@ -185,6 +185,26 @@ button:disabled {
   align-self: stretch;
 }
 
+.layers {
+  display: grid;
+  gap: 8px;
+}
+
+.layers label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #f4f4f6;
+  font-size: 16px;
+}
+
+.layers input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  padding: 0;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

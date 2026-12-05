@@ -29,6 +29,7 @@ import { unpackFrame, type CameraSummary } from "./cameras";
 import { parseCameraLinks, parseNote, type CameraLink, type CaptureCommand } from "./control";
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
+import { parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
 import "./styles.css";
 
 const RING_MIN = 4;
@@ -56,6 +57,10 @@ function DesktopApp() {
   const [cache, setCache] = useState<CalibrationCache | null>(null);
   const [cacheReady, setCacheReady] = useState(false);
   const [markers, setMarkers] = useState<readonly Marker[]>([]);
+  const [samples, setSamples] = useState<readonly SceneSample[]>([]);
+  const [showOrigin, setShowOrigin] = useState(true);
+  const [showBodies, setShowBodies] = useState(true);
+  const [showSent, setShowSent] = useState(true);
   const [freeze, setFreeze] = useState<Freeze | null>(null);
   const [extrinsic, setExtrinsic] = useState<Extrinsic | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -242,6 +247,41 @@ function DesktopApp() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    let socket: WebSocket | null = null;
+    let retry = 0;
+    const connect = () => {
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${protocol}//${location.host}/v1/ingest`);
+      socket = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ role: "desktop" }));
+      };
+      ws.onmessage = (event) => {
+        if (typeof event.data !== "string") return;
+        let value: unknown;
+        try {
+          value = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        const next = parseSceneMessage(value);
+        if (next) setSamples(next);
+      };
+      ws.onclose = () => {
+        if (!alive || socket !== ws) return;
+        retry = window.setTimeout(connect, 500);
+      };
+    };
+    connect();
+    return () => {
+      alive = false;
+      window.clearTimeout(retry);
+      socket?.close();
+    };
+  }, []);
+
+  useEffect(() => {
     const jpeg = shownFrame;
     if (!jpeg || !cacheReady) return undefined;
     let cancelled = false;
@@ -268,9 +308,16 @@ function DesktopApp() {
     if (canvas.height !== image.height) canvas.height = image.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const scene = sceneFor(image, cache, extrinsic, freeze ? null : markers);
+    const scene = sceneFor(
+      image,
+      cache,
+      extrinsic,
+      freeze ? null : markers,
+      freeze ? [] : samples,
+      { origin: showOrigin, bodies: showBodies, external: showSent },
+    );
     const failedBodies =
-      attempt && cache && freeze
+      showBodies && attempt && cache && freeze
         ? rigidBodies(scaledLens(cache, image.width, image.height), attempt, freeze.markers)
         : [];
     drawPicture(
@@ -280,7 +327,7 @@ function DesktopApp() {
       guessLinks(image, cache, attempt, phase),
       failedBodies.length > 0 ? failedBodies : scene.bodies,
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, attempt, phase]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showSent, attempt, phase]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -554,6 +601,20 @@ function DesktopApp() {
         {phase.kind === "collecting" && phase.notice ? <p className="status">{phase.notice}</p> : null}
         {actionNotice ? <p className="status">{actionNotice}</p> : null}
         {extrinsic?.body && !bodyPick ? <p className="count">Camera body {extrinsic.body}</p> : null}
+        <div className="layers">
+          <label>
+            <input type="checkbox" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
+            Origin
+          </label>
+          <label>
+            <input type="checkbox" checked={showBodies} onChange={(event) => setShowBodies(event.target.checked)} />
+            Rigid bodies
+          </label>
+          <label>
+            <input type="checkbox" checked={showSent} onChange={(event) => setShowSent(event.target.checked)} />
+            Sent data
+          </label>
+        </div>
         {bodyPick ? (
           <>
             <p className="count">Camera rigid body</p>
@@ -614,10 +675,11 @@ function sceneFor(
   cache: CalibrationCache | null,
   extrinsic: Extrinsic | null,
   markers: readonly Marker[] | null,
-): { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[] } {
-  if (!image || !cache || !extrinsic || extrinsic.width !== image.width || extrinsic.height !== image.height) {
-    return { dots: [], axes: null, bodies: [] };
-  }
+  samples: readonly SceneSample[],
+  layers: { origin: boolean; bodies: boolean; external: boolean },
+): { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw } {
+  const empty = { dots: [], axes: null, bodies: [], sent: { dots: [], lines: [], triads: [] } };
+  if (!image || !cache || !extrinsic || extrinsic.width !== image.width || extrinsic.height !== image.height) return empty;
   const lens = scaledLens(cache, image.width, image.height);
   const dots: Pixel[] = [];
   if (markers) {
@@ -627,7 +689,12 @@ function sceneFor(
       if (pixel) dots.push(pixel);
     }
   }
-  return { dots, axes: originAxes(lens, extrinsic.pose), bodies: markers ? rigidBodies(lens, extrinsic.pose, markers) : [] };
+  return {
+    dots,
+    axes: layers.origin ? originAxes(lens, extrinsic.pose) : null,
+    bodies: layers.bodies && markers ? rigidBodies(lens, extrinsic.pose, markers) : [],
+    sent: projectSent(lens, extrinsic.pose, samples, layers),
+  };
 }
 
 type BodyMark = { readonly name: string; readonly dots: readonly Pixel[] };
@@ -651,7 +718,7 @@ function rigidBodies(lens: Lens, pose: Rigid, markers: readonly Marker[]): BodyM
 function drawPicture(
   ctx: CanvasRenderingContext2D,
   image: RgbaImage,
-  scene: { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[] },
+  scene: { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw },
   links: readonly { id: string; from: Pixel; to: Pixel }[],
   bodies: readonly BodyMark[],
 ) {
@@ -659,6 +726,7 @@ function drawPicture(
   for (const pixel of scene.dots) fillDot(ctx, pixel);
   drawBodies(ctx, image, bodies);
   drawGuess(ctx, image, links);
+  drawSent(ctx, image, scene.sent);
   if (!scene.axes || scene.axes.arrows.length === 0) return;
   const px = 1 / shownScale(ctx.canvas, image.width, image.height);
   const line = 2.5 * px;
@@ -675,6 +743,32 @@ function drawPicture(
     const angle = Math.atan2(arrow.tip.v - scene.axes.origin.v, arrow.tip.u - scene.axes.origin.u);
     ctx.fillStyle = color;
     ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
+  }
+}
+
+function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDraw) {
+  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0) return;
+  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
+  const line = 2.5 * px;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.font = `${14 * px}px sans-serif`;
+  ctx.strokeStyle = "#f4f4f6";
+  ctx.lineWidth = line;
+  for (const points of sent.lines) {
+    const first = points[0];
+    if (!first) continue;
+    ctx.beginPath();
+    ctx.moveTo(first.u, first.v);
+    for (const point of points.slice(1)) ctx.lineTo(point.u, point.v);
+    ctx.stroke();
+  }
+  for (const pixel of sent.dots) fillDot(ctx, pixel);
+  for (const triad of sent.triads) {
+    for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
+    if (!triad.name) continue;
+    ctx.fillStyle = "#f4f4f6";
+    ctx.fillText(triad.name, triad.origin.u + 8 * px, triad.origin.v - 8 * px);
   }
 }
 

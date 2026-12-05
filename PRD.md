@@ -218,7 +218,7 @@ Deliver repository with README, setup/trusted HTTPS instructions, sample Motive 
 
 ### Poteto handoff and release demonstration
 
-Use **XRKineScope** as the product and package name and `xrkinescope` as the shell command. Start with the camera check in `camera-check/`. It exercises synthetic projection, browser motion input and PNG capture. Physical calibration, live Motive registration, moving-camera accuracy and sustained video capture each need their own demonstration.
+Use **XRKineScope** as the product and package name and `xrkinescope` as the shell command. The running prototype is the web app in `web/`. Physical calibration, live Motive registration, moving-camera accuracy and sustained video capture each need their own demonstration.
 
 1. Pair a phone, choose the rear lens and give the operator the phone. From the desktop, capture checkerboard views, match anchors on a frozen frame and save the calibration. Show the pixel residual on an anchor excluded from the fit.
 2. Type a real VRPN body label, toggle the NatNet cloud and publish an ordered rod field from a second process. Moving the phone around a stationary target must preserve alignment. Rotating a rod station about its tangent must visibly rotate its local axes even when its position stays fixed.
