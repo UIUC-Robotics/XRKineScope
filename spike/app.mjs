@@ -10,7 +10,14 @@ import {
 } from "./clip.mjs";
 import { formatMotion, motionSample } from "./imu.mjs";
 import { fakeScene, projectPoint } from "./project.mjs";
-import { demoRod, formatRod, loadCalibration, projectPoseField } from "./rod.mjs";
+import {
+  demoRod,
+  formatRod,
+  loadCalibration,
+  originArrows,
+  originDemoCalibration,
+  projectPoseField,
+} from "./rod.mjs";
 
 const video = document.querySelector("#video");
 const overlay = document.querySelector("#overlay");
@@ -44,6 +51,7 @@ const view = {
 };
 
 let rodSample = null;
+let rodAxisM = 0.05;
 let calibrationState = null;
 let clip = { phase: "idle" };
 let recorder = null;
@@ -60,7 +68,12 @@ function paint(includeFrame) {
     ctx.fillRect(0, 0, view.width, view.height);
   }
   ctx.lineWidth = 2;
-  ctx.font = "14px sans-serif";
+  ctx.font = "16px sans-serif";
+  if (rodSample?.stream !== "origin") drawMarks(ctx);
+  drawRod(ctx);
+}
+
+function drawMarks(ctx) {
   for (const point of view.projected) {
     if (!point.inFront) continue;
     ctx.strokeStyle = "#3dff7a";
@@ -70,12 +83,46 @@ function paint(includeFrame) {
     ctx.fillStyle = "#3dff7a";
     ctx.fillText(point.name, point.u + 12, point.v - 10);
   }
-  drawRod(ctx);
+}
+
+function strokeArrow(ctx, color, from, to) {
+  const angle = Math.atan2(to.v - from.v, to.u - from.u);
+  const head = 14;
+  const draw = (width, style) => {
+    ctx.lineWidth = width;
+    ctx.strokeStyle = style;
+    ctx.beginPath();
+    ctx.moveTo(from.u, from.v);
+    ctx.lineTo(to.u, to.v);
+    ctx.moveTo(to.u, to.v);
+    ctx.lineTo(to.u - head * Math.cos(angle - 0.45), to.v - head * Math.sin(angle - 0.45));
+    ctx.moveTo(to.u, to.v);
+    ctx.lineTo(to.u - head * Math.cos(angle + 0.45), to.v - head * Math.sin(angle + 0.45));
+    ctx.stroke();
+  };
+  draw(5, "#111");
+  draw(3, color);
 }
 
 function drawRod(ctx) {
   const visible = view.rod.filter((station) => station.origin.inFront);
   if (visible.length === 0) return;
+  if (rodSample?.stream === "origin") {
+    const colors = { x: "#ff5a5a", y: "#3dff7a", z: "#6ab7ff" };
+    for (const station of visible) {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(station.origin.u, station.origin.v, 4, 0, Math.PI * 2);
+      ctx.fill();
+      for (const [name, tip] of Object.entries(station.axes)) {
+        if (!tip.inFront) continue;
+        strokeArrow(ctx, colors[name], station.origin, tip);
+        ctx.fillStyle = colors[name];
+        ctx.fillText(name, tip.u + 6, tip.v - 6);
+      }
+    }
+    return;
+  }
   ctx.beginPath();
   visible.forEach((station, index) => {
     if (index === 0) ctx.moveTo(station.origin.u, station.origin.v);
@@ -117,25 +164,44 @@ function currentScene() {
   };
 }
 
+function fillMarks() {
+  const scene = currentScene();
+  const points = scene.points ?? fakeScene(view.width, view.height).points;
+  view.projected = points.map((point) => projectPoint(scene.calibration, scene.pose, point));
+}
+
 function projectFrame(width, height) {
   view.width = width;
   view.height = height;
-  const scene = currentScene();
-  view.projected = scene.points
-    ? scene.points.map((point) => projectPoint(scene.calibration, scene.pose, point))
-    : fakeScene(width, height).points.map((point) =>
-        projectPoint(scene.calibration, scene.pose, point),
-      );
+  if (rodSample?.stream === "origin") view.projected = [];
+  else fillMarks();
   showPixels();
   if (rodSample) applyRod(rodSample);
 }
 
-function applyRod(sample) {
+function applyRod(sample, axisLength) {
   rodSample = sample;
+  if (axisLength !== undefined) rodAxisM = axisLength;
+  if (sample.stream === "origin") view.projected = [];
+  else if (view.width > 0) fillMarks();
   const scene = currentScene();
-  view.rod = projectPoseField(scene.calibration, scene.pose, sample);
+  view.rod = projectPoseField(scene.calibration, scene.pose, sample, rodAxisM);
   document.querySelector("#rod").textContent = formatRod(view.rod);
+  showPixels();
   if (view.width > 0) paint(view.mode !== "camera");
+}
+
+function showOrigin() {
+  if (view.width === 0) useSynthetic();
+  if (!calibrationState) {
+    applyCalibration(originDemoCalibration(view.width, view.height));
+    status.textContent = "Demo pose. The origin is 1 m in front of the lens.";
+  }
+  applyRod(originArrows(), 0.2);
+  if (document.querySelector("#rod").textContent.includes("behind")) {
+    status.textContent =
+      "Origin is not in front of the camera. Load a pose that places world zero ahead of the lens.";
+  }
 }
 
 function applyCalibration(input) {
@@ -392,8 +458,9 @@ function recordFor(ms) {
 document.querySelector("#synthetic").addEventListener("click", useSynthetic);
 document.querySelector("#rod-demo").addEventListener("click", () => {
   if (view.width === 0) useSynthetic();
-  applyRod(demoRod());
+  applyRod(demoRod(), 0.05);
 });
+document.querySelector("#origin").addEventListener("click", showOrigin);
 document.querySelector("#fx").addEventListener("change", (event) => {
   const scene = currentScene();
   applyCalibration({
@@ -408,7 +475,10 @@ document.querySelector("#calibration-file").addEventListener("change", async (ev
   if (!file) return;
   try {
     applyCalibration(JSON.parse(await file.text()));
-    status.textContent = `Calibration loaded from ${file.name}.`;
+    showOrigin();
+    if (!document.querySelector("#rod").textContent.includes("behind")) {
+      status.textContent = `Calibration loaded from ${file.name}. Origin arrows are on world zero.`;
+    }
   } catch (error) {
     status.textContent = `Calibration failed: ${error.message}`;
   }
@@ -453,7 +523,7 @@ function connectIngest() {
     }
     if (sample.kind !== "pose_field") return;
     if (view.width === 0) useSynthetic();
-    applyRod(sample);
+    applyRod(sample, 0.05);
   });
 }
 
@@ -461,7 +531,8 @@ connectIngest();
 
 const query = new URLSearchParams(location.search);
 if (query.get("mode") === "synthetic") useSynthetic();
-if (query.get("rod") === "1") applyRod(demoRod());
+if (query.get("rod") === "1") applyRod(demoRod(), 0.05);
+if (query.get("origin") === "1") showOrigin();
 if (query.get("mode") === "camera") {
   try {
     await useCamera();

@@ -77,6 +77,14 @@ node spike/publish-rod.mjs
 
 The white line is the rod centerline. The short colored arms are the station axes, labeled x, y, and z. **Show rod** draws one fixed sample when you are not publishing.
 
+## Show the origin
+
+Tap **Use camera**, then **Show origin**. Three arrows meet at world zero. Red is x, green is y, and blue is z.
+
+Until you load a calibration file, the page uses a demo pose. World zero sits 1 m in front of the lens, pitched so each arrow has length on the picture. The readout lists the origin and each arrow tip.
+
+Load `spike/origin-demo.json`, or your own file, and the arrows use that pose. If world zero is behind the camera, the status line says so and the arrows stay off the picture.
+
 The page listens on `/v1/ingest`. A message is a `pose_field`. `frame` `camera` means the positions are already in the camera frame, in meters. `frame` `mocap_world` uses the loaded pose.
 
 ## Set the calibration

@@ -21,6 +21,36 @@ export function rotateXyzw(quaternion, vector) {
   };
 }
 
+export function originArrows() {
+  return {
+    version: 1,
+    source: "demo",
+    stream: "origin",
+    kind: "pose_field",
+    frame: "mocap_world",
+    clock_id: "demo",
+    timestamp_ns: "0",
+    sequence: 1,
+    data: {
+      s_m: [0],
+      positions_m: [[0, 0, 0]],
+      quaternions_xyzw: [[0, 0, 0, 1]],
+    },
+  };
+}
+
+// Pitch 45 degrees about x. World zero lands 1 m in front of the lens, and y and z both have length on screen.
+export function originDemoCalibration(width, height) {
+  const tilt = Math.SQRT1_2;
+  return {
+    fx: width,
+    fy: width,
+    cx: width / 2,
+    cy: height / 2,
+    pose: [1, 0, 0, 0, 0, tilt, -tilt, 0, 0, tilt, tilt, 1, 0, 0, 0, 1],
+  };
+}
+
 export function demoRod() {
   return {
     version: 1,
@@ -110,13 +140,23 @@ export function projectPoseField(calibration, worldPose, sample, axisLength = 0.
   return stations;
 }
 
+function formatTip(name, tip) {
+  return tip.inFront ? `${name} ${tip.u.toFixed(1)} ${tip.v.toFixed(1)}` : `${name} behind`;
+}
+
 export function formatRod(stations) {
   if (!stations || stations.length === 0) return "rod none";
   return stations
-    .map((station) =>
-      station.origin.inFront
-        ? `s ${station.s} ${station.origin.u.toFixed(1)} ${station.origin.v.toFixed(1)}`
-        : `s ${station.s} behind`,
-    )
+    .map((station) => {
+      const lines = [
+        station.origin.inFront
+          ? `s ${station.s} ${station.origin.u.toFixed(1)} ${station.origin.v.toFixed(1)}`
+          : `s ${station.s} behind`,
+      ];
+      if (station.axes) {
+        for (const name of ["x", "y", "z"]) lines.push(formatTip(name, station.axes[name]));
+      }
+      return lines.join("\n");
+    })
     .join("\n");
 }
