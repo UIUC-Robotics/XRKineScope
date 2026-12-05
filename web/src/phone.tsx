@@ -623,46 +623,48 @@ function PhoneApp() {
           commitName(cameraName);
         }}
       >
-        <div className="identity">
-          {knownCameras.length > 0 ? (
+        {playing && cameraId ? (
+          <p className="camera">{cameraId}</p>
+        ) : (
+          <div className="identity">
+            {knownCameras.length > 0 ? (
+              <label>
+                Existing
+                <select
+                  aria-label="Existing IDs"
+                  value={knownCameras.includes(cameraName) ? cameraName : ""}
+                  onChange={(event) => {
+                    if (event.target.value) commitName(event.target.value);
+                  }}
+                >
+                  <option value="">Choose</option>
+                  {knownCameras.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <label>
-              Existing
-              <select
-                aria-label="Existing IDs"
-                disabled={playing}
-                value={knownCameras.includes(cameraName) ? cameraName : ""}
-                onChange={(event) => {
-                  if (event.target.value) commitName(event.target.value);
+              ID
+              <input
+                value={cameraName}
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={64}
+                aria-label="Phone ID"
+                onChange={(event) => setCameraName(event.target.value)}
+                onBlur={(event) => {
+                  const next = event.target.value;
+                  // Blur runs before the button click. Commit on a later turn so that click still lands.
+                  window.setTimeout(() => commitName(next), 0);
                 }}
-              >
-                <option value="">Choose</option>
-                {knownCameras.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
-          ) : null}
-          <label>
-            ID
-            <input
-              value={cameraName}
-              disabled={playing}
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              maxLength={64}
-              aria-label="Phone ID"
-              onChange={(event) => setCameraName(event.target.value)}
-              onBlur={(event) => {
-                const next = event.target.value;
-                // Blur runs before the button click. Commit on a later turn so that click still lands.
-                window.setTimeout(() => commitName(next), 0);
-              }}
-            />
-          </label>
-        </div>
+          </div>
+        )}
         {!playing && cameraName.length > 0 && !draftId ? (
           <p className="status">Use letters, numbers, - and _.</p>
         ) : null}
@@ -670,7 +672,7 @@ function PhoneApp() {
       </form>
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
-      <div className="bar">
+      <div className="bar phone">
         {review ? (
           <>
             <button type="button" disabled={review.hit === null} onClick={confirm}>

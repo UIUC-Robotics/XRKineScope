@@ -184,4 +184,7 @@ async function openPhone(page: Page, id: string): Promise<void> {
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Calibration" })).toBeEnabled();
   await expect(page.getByText(/\d+×\d+/)).toBeVisible();
+  await expect(page.getByLabel("Phone ID")).toHaveCount(0);
+  await expect(page.getByLabel("Existing IDs")).toHaveCount(0);
+  await expect(page.locator("p.camera")).toHaveText(id);
 }
