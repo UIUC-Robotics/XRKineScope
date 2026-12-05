@@ -1,8 +1,9 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
-import { cameraRequests, frameFits, isPermissionError, recordBits, sameFrameShape } from "./camera";
+import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { parseCommand } from "./control";
+import { formatMotion, motionSample } from "./motion";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
   DEFAULT_BOARD,
@@ -16,8 +17,6 @@ import {
   type SessionEvent,
 } from "./session";
 import "./styles.css";
-
-const STREAM_MS = 125;
 
 type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
@@ -46,7 +45,9 @@ function PhoneApp() {
   const frameWatch = useRef<number | null>(null);
   const linkRef = useRef<WebSocket | null>(null);
   const [cameraName, setCameraName] = useState(readStoredCamera);
-  const cameraId = parseCameraId(cameraName);
+  const [committed, setCommitted] = useState(readStoredCamera);
+  const [knownCameras, setKnownCameras] = useState<string[]>([]);
+  const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
   cameraRef.current = cameraId ?? "";
   const commands = useRef<(command: "photo" | "record") => void>(() => undefined);
@@ -58,8 +59,50 @@ function PhoneApp() {
   const [loadSettled, setLoadSettled] = useState(false);
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
+  const [motion, setMotion] = useState<string | null>(null);
+  const motionRef = useRef({
+    visible: false,
+    listening: false,
+    count: 0,
+    lastPaint: 0,
+    flush: 0,
+    lastTap: 0,
+    lines: "Listening. No motion samples yet.",
+    addListener: () => {},
+  });
   const sessionKind = useRef(session.kind);
   sessionKind.current = session.kind;
+
+  useEffect(() => {
+    const state = motionRef.current;
+    const paint = () => {
+      state.flush = 0;
+      state.lastPaint = performance.now();
+      if (state.visible) setMotion(state.lines);
+    };
+    const onEvent = (event: DeviceMotionEvent) => {
+      state.count += 1;
+      state.lines = formatMotion(motionSample(event), state.count);
+      const wait = 200 - (performance.now() - state.lastPaint);
+      if (wait > 0) {
+        if (state.flush === 0) state.flush = window.setTimeout(paint, wait);
+        return;
+      }
+      window.clearTimeout(state.flush);
+      paint();
+    };
+    state.addListener = () => {
+      if (state.listening) return;
+      window.addEventListener("devicemotion", onEvent);
+      state.listening = true;
+    };
+    return () => {
+      window.clearTimeout(state.flush);
+      state.flush = 0;
+      window.removeEventListener("devicemotion", onEvent);
+      state.listening = false;
+    };
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -69,6 +112,22 @@ function PhoneApp() {
         video.cancelVideoFrameCallback(handle);
       }
       stopTracks(video);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/cameras");
+        const ids = res.ok ? cameraIdsFrom(await readJson(res)) : [];
+        if (!cancelled) setKnownCameras(ids);
+      } catch {
+        if (!cancelled) setKnownCameras([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -133,16 +192,20 @@ function PhoneApp() {
     };
     connect();
 
+    // shortcut: main-thread JPEG, 20 fps idle and 10 fps while recording. WebRTC when the desktop should match the clip.
+    const preview = document.createElement("canvas");
+    let sentAt = 0;
     const timer = window.setInterval(() => {
       if (!alive || sending || document.hidden) return;
-      // Reading pixels for the desktop view hitches the phone. Leave it off while the encoder is running.
       const recorder = recorderRef.current;
-      if (recorder && recorder.state !== "inactive") return;
+      const recording = recorder !== null && recorder.state !== "inactive";
+      if (!previewDue(recording, performance.now() - sentAt)) return;
       const ws = socket;
       const video = videoRef.current;
       if (!named || !ws || ws.readyState !== WebSocket.OPEN || !video || video.videoWidth === 0) return;
       sending = true;
-      void captureJpeg(video, 0.7, 960)
+      sentAt = performance.now();
+      void captureJpeg(video, 0.7, 960, preview)
         .then((blob) => {
           if (!blob || !alive || ws.readyState !== WebSocket.OPEN) return;
           return blob.arrayBuffer().then((bytes) => {
@@ -152,7 +215,7 @@ function PhoneApp() {
         .finally(() => {
           sending = false;
         });
-    }, STREAM_MS);
+    }, PREVIEW_IDLE_MS);
 
     return () => {
       alive = false;
@@ -218,7 +281,8 @@ function PhoneApp() {
   }, [session]);
 
   async function openCamera() {
-    if (!cameraId) {
+    const id = commitName(cameraName);
+    if (!id) {
       if (cameraName.length === 0) setStatus("Enter an ID before calibration.");
       return;
     }
@@ -491,36 +555,118 @@ function PhoneApp() {
     else void toggleRecord();
   };
 
+  function commitName(next: string): string | null {
+    setCameraName(next);
+    const id = parseCameraId(next);
+    setCommitted(id ?? "");
+    if (!id) return null;
+    cameraRef.current = id;
+    setStatus((current) => (current === "Enter an ID before calibration." ? null : current));
+    try {
+      localStorage.setItem("xrk-camera", id);
+    } catch {
+      // This visit can still use the id.
+    }
+    return id;
+  }
+
+  const draftId = parseCameraId(cameraName);
+
+  // shortcut: two taps within 400 ms. iOS often skips dblclick on a playing video; switch back if it starts emitting one.
+  function onPictureClick(event: ReactMouseEvent) {
+    if (!playing) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest(".bar, .name, button, input, select, label")) return;
+    const state = motionRef.current;
+    const now = performance.now();
+    if (now - state.lastTap > 400) {
+      state.lastTap = now;
+      return;
+    }
+    state.lastTap = 0;
+    state.visible = !state.visible;
+    if (!state.visible) {
+      setMotion(null);
+      return;
+    }
+    setMotion(state.lines);
+    if (state.listening) return;
+    void enableMotion();
+  }
+
+  async function enableMotion() {
+    const state = motionRef.current;
+    try {
+      const request = motionPermission();
+      if (request) {
+        const result = await request();
+        if (result !== "granted") {
+          state.lines = "Motion permission denied.";
+          if (state.visible) setMotion(state.lines);
+          return;
+        }
+      }
+      state.addListener();
+      if (state.visible) setMotion(state.lines);
+    } catch (caught) {
+      state.lines = `Motion permission failed: ${errorText(caught)}`;
+      if (state.visible) setMotion(state.lines);
+    }
+  }
+
   return (
-    <div className="stage">
-      <form className="name" onSubmit={(event) => event.preventDefault()}>
-        <label>
-          ID
-          <input
-            value={cameraName}
-            disabled={playing}
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={64}
-            aria-label="Phone ID"
-            onChange={(event) => {
-              const next = event.target.value;
-              setCameraName(next);
-              const id = parseCameraId(next);
-              if (!id) return;
-              setStatus((current) => (current === "Enter an ID before calibration." ? null : current));
-              try {
-                localStorage.setItem("xrk-camera", id);
-              } catch {
-                // This visit can still use the id.
-              }
-            }}
-          />
-        </label>
-        {!playing && cameraName.length > 0 && !cameraId ? (
+    <div className="stage" onClick={onPictureClick}>
+      <form
+        className="name"
+        onSubmit={(event) => {
+          event.preventDefault();
+          commitName(cameraName);
+        }}
+      >
+        <div className="identity">
+          {knownCameras.length > 0 ? (
+            <label>
+              Existing
+              <select
+                aria-label="Existing IDs"
+                disabled={playing}
+                value={knownCameras.includes(cameraName) ? cameraName : ""}
+                onChange={(event) => {
+                  if (event.target.value) commitName(event.target.value);
+                }}
+              >
+                <option value="">Choose</option>
+                {knownCameras.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label>
+            ID
+            <input
+              value={cameraName}
+              disabled={playing}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={64}
+              aria-label="Phone ID"
+              onChange={(event) => setCameraName(event.target.value)}
+              onBlur={(event) => {
+                const next = event.target.value;
+                // Blur runs before the button click. Commit on a later turn so that click still lands.
+                window.setTimeout(() => commitName(next), 0);
+              }}
+            />
+          </label>
+        </div>
+        {!playing && cameraName.length > 0 && !draftId ? (
           <p className="status">Use letters, numbers, - and _.</p>
         ) : null}
+        {motion ? <pre className="motion">{motion}</pre> : null}
       </form>
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
@@ -597,6 +743,17 @@ function cacheFromBody(value: unknown): CalibrationCache | null {
   return parseCalibrationCache(value.cache);
 }
 
+function motionPermission(): (() => Promise<string>) | null {
+  if (typeof DeviceMotionEvent === "undefined") return null;
+  const request: unknown = Reflect.get(DeviceMotionEvent, "requestPermission");
+  if (typeof request !== "function") return null;
+  return () => {
+    const result: unknown = request.call(DeviceMotionEvent);
+    if (!(result instanceof Promise)) return Promise.resolve("denied");
+    return result.then((value: unknown) => (typeof value === "string" ? value : "denied"));
+  };
+}
+
 function socketUrl(): string {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${location.host}/camera`;
@@ -638,7 +795,12 @@ function videoSize(video: HTMLVideoElement): Promise<{ width: number; height: nu
   });
 }
 
-function captureJpeg(video: HTMLVideoElement, quality: number, longSide?: number): Promise<Blob | null> {
+function captureJpeg(
+  video: HTMLVideoElement,
+  quality: number,
+  longSide?: number,
+  canvas = document.createElement("canvas"),
+): Promise<Blob | null> {
   let width = video.videoWidth;
   let height = video.videoHeight;
   if (width === 0 || height === 0) return Promise.resolve(null);
@@ -647,7 +809,6 @@ function captureJpeg(video: HTMLVideoElement, quality: number, longSide?: number
     width = Math.max(1, Math.round(width * scale));
     height = Math.max(1, Math.round(height * scale));
   }
-  const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
@@ -731,6 +892,18 @@ function readStoredCamera(): string {
   } catch {
     return "";
   }
+}
+
+function cameraIdsFrom(value: unknown): string[] {
+  if (!isRecord(value) || !Array.isArray(value.cameras)) return [];
+  const ids: string[] = [];
+  for (const item of value.cameras) {
+    if (!isRecord(item)) return [];
+    const id = parseCameraId(item.id);
+    if (!id) return [];
+    ids.push(id);
+  }
+  return ids;
 }
 
 function calibrationUrl(camera: string): string {

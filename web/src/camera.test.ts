@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { cameraRequests, frameFits, isPermissionError, recordBits, sameFrameShape } from "./camera";
+import { cameraRequests, frameFits, isPermissionError, previewDue, recordBits, sameFrameShape } from "./camera";
 
 it("asks for a larger frame before the default camera size", () => {
   expect(cameraRequests[0]?.minLong).toBeGreaterThan(960);
@@ -38,6 +38,12 @@ it("treats a larger frame of the same shape as the saved lens", () => {
 it("spends enough bits for a sharp file and caps the encoder", () => {
   expect(recordBits(1920, 1440, 30)).toBe(29_030_400);
   expect(recordBits(3840, 2160, 60)).toBe(50_000_000);
+});
+
+it("sends the desktop picture on each idle tick and half as often while recording", () => {
+  expect(previewDue(false, 0)).toBe(true);
+  expect(previewDue(true, 100)).toBe(true);
+  expect(previewDue(true, 99)).toBe(false);
 });
 
 it("stops the camera ladder only when permission is denied", () => {

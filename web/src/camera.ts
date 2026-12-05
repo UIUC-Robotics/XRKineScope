@@ -46,6 +46,15 @@ export function recordBits(width: number, height: number, fps: number): number {
   return Math.min(50_000_000, Math.round(width * height * fps * 0.35));
 }
 
+// JPEG readback on the phone. 20 fps while watching, 10 fps while the encoder is running.
+export const PREVIEW_IDLE_MS = 50;
+export const PREVIEW_RECORD_MS = 100;
+
+export function previewDue(recording: boolean, elapsedMs: number): boolean {
+  if (!recording) return true;
+  return elapsedMs >= PREVIEW_RECORD_MS;
+}
+
 export function isPermissionError(error: unknown): boolean {
   if (typeof error !== "object" || error === null || !("name" in error)) return false;
   return error.name === "NotAllowedError" || error.name === "SecurityError" || error.name === "PermissionDeniedError";

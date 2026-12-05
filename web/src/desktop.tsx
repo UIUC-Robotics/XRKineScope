@@ -1,3 +1,4 @@
+import { toCanvas } from "qrcode";
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -30,6 +31,7 @@ import { parseCameraLinks, parseNote, type CameraLink, type CaptureCommand } fro
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
 import { parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { applyContrast } from "./tone";
 import "./styles.css";
 
 const RING_MIN = 4;
@@ -60,7 +62,10 @@ function DesktopApp() {
   const [samples, setSamples] = useState<readonly SceneSample[]>([]);
   const [showOrigin, setShowOrigin] = useState(true);
   const [showBodies, setShowBodies] = useState(true);
-  const [showSent, setShowSent] = useState(true);
+  const [showMarkers, setShowMarkers] = useState(true);
+  const [showStream, setShowStream] = useState(true);
+  const [dataOpacity, setDataOpacity] = useState(1);
+  const [contrast, setContrast] = useState(1);
   const [freeze, setFreeze] = useState<Freeze | null>(null);
   const [extrinsic, setExtrinsic] = useState<Extrinsic | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -71,6 +76,7 @@ function DesktopApp() {
   const [aim, setAim] = useState<Pixel | null>(null);
   const [attempt, setAttempt] = useState<Rigid | null>(null);
   const [bodyPick, setBodyPick] = useState<BodyPick | null>(null);
+  const [panelOpen, setPanelOpen] = useState(true);
   const [layout, setLayout] = useState(0);
   const pictureRef = useRef<HTMLCanvasElement | null>(null);
   const linkRef = useRef<WebSocket | null>(null);
@@ -314,7 +320,7 @@ function DesktopApp() {
       extrinsic,
       freeze ? null : markers,
       freeze ? [] : samples,
-      { origin: showOrigin, bodies: showBodies, external: showSent },
+      { origin: showOrigin, bodies: showBodies, markers: showMarkers, external: showStream },
     );
     const failedBodies =
       showBodies && attempt && cache && freeze
@@ -326,8 +332,9 @@ function DesktopApp() {
       scene,
       guessLinks(image, cache, attempt, phase),
       failedBodies.length > 0 ? failedBodies : scene.bodies,
+      { opacity: dataOpacity, contrast },
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showSent, attempt, phase]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showMarkers, showStream, attempt, phase, dataOpacity, contrast]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -519,9 +526,11 @@ function DesktopApp() {
           />
         ))}
         {shown ? null : (
-          <div className="wait">
+          <div className={phoneUrls.length > 0 ? "wait links" : "wait"}>
             {phoneUrls.length > 0 ? (
-              phoneUrls.map((url) => <p key={url}>{url}</p>)
+              phoneUrls.map((url, index) => (
+                <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />
+              ))
             ) : (
               <p>Waiting for the phone picture.</p>
             )}
@@ -534,10 +543,19 @@ function DesktopApp() {
           <button type="button" onClick={() => sendCommand("record")}>
             {recording ? "Stop" : "Record"}
           </button>
+          <button
+            type="button"
+            className="panel"
+            aria-expanded={panelOpen}
+            aria-controls="side-panel"
+            onClick={() => setPanelOpen((open) => !open)}
+          >
+            {panelOpen ? "Hide panel" : "Show panel"}
+          </button>
           {status ? <p className="status">{status}</p> : null}
         </div>
       </div>
-      <aside className="aside" aria-label="Markers">
+      <aside id="side-panel" className={panelOpen ? "aside" : "aside shut"} aria-label="Markers">
         <p className="count">Cameras</p>
         {links.length === 0 ? <p className="status">No camera connected.</p> : null}
         <ul className="markers">
@@ -602,6 +620,34 @@ function DesktopApp() {
         {actionNotice ? <p className="status">{actionNotice}</p> : null}
         {extrinsic?.body && !bodyPick ? <p className="count">Camera body {extrinsic.body}</p> : null}
         <div className="layers">
+          <label className="tune">
+            <span>
+              Data opacity
+              <span>{Math.round(dataOpacity * 100)}%</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={dataOpacity}
+              onChange={(event) => setDataOpacity(event.target.valueAsNumber)}
+            />
+          </label>
+          <label className="tune">
+            <span>
+              Background contrast
+              <span>{Math.round(contrast * 100)}%</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.01}
+              value={contrast}
+              onChange={(event) => setContrast(event.target.valueAsNumber)}
+            />
+          </label>
           <label>
             <input type="checkbox" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
             Origin
@@ -611,11 +657,15 @@ function DesktopApp() {
             Rigid bodies
           </label>
           <label>
-            <input type="checkbox" checked={showSent} onChange={(event) => setShowSent(event.target.checked)} />
-            Sent data
+            <input type="checkbox" checked={showMarkers} onChange={(event) => setShowMarkers(event.target.checked)} />
+            Marker positions
+          </label>
+          <label>
+            <input type="checkbox" checked={showStream} onChange={(event) => setShowStream(event.target.checked)} />
+            Stream
           </label>
         </div>
-        {bodyPick ? (
+        {freeze && bodyPick ? (
           <>
             <p className="count">Camera rigid body</p>
             <p className="status">Pick the body on the phone, then OK.</p>
@@ -634,7 +684,8 @@ function DesktopApp() {
               ))}
             </ul>
           </>
-        ) : (
+        ) : null}
+        {freeze && !bodyPick ? (
           <>
             <p className="count">Markers in millimeters</p>
             {shownMarkers.length === 0 ? <p className="status">No markers to select.</p> : null}
@@ -644,7 +695,7 @@ function DesktopApp() {
                   <button
                     type="button"
                     className="marker"
-                    disabled={freeze === null || phase.kind !== "collecting" || used.has(marker.id)}
+                    disabled={phase.kind !== "collecting" || used.has(marker.id)}
                     onClick={() => {
                       setActionNotice(null);
                       setAttempt(null);
@@ -660,7 +711,7 @@ function DesktopApp() {
               ))}
             </ul>
           </>
-        )}
+        ) : null}
       </aside>
     </div>
   );
@@ -676,13 +727,13 @@ function sceneFor(
   extrinsic: Extrinsic | null,
   markers: readonly Marker[] | null,
   samples: readonly SceneSample[],
-  layers: { origin: boolean; bodies: boolean; external: boolean },
+  layers: { origin: boolean; bodies: boolean; markers: boolean; external: boolean },
 ): { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw } {
   const empty = { dots: [], axes: null, bodies: [], sent: { dots: [], lines: [], triads: [] } };
   if (!image || !cache || !extrinsic || extrinsic.width !== image.width || extrinsic.height !== image.height) return empty;
   const lens = scaledLens(cache, image.width, image.height);
   const dots: Pixel[] = [];
-  if (markers) {
+  if (layers.markers && markers) {
     for (const marker of markers) {
       if (rigidBodyName(marker.id)) continue;
       const pixel = project(lens, extrinsic.pose, marker.position);
@@ -721,13 +772,21 @@ function drawPicture(
   scene: { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw },
   links: readonly { id: string; from: Pixel; to: Pixel }[],
   bodies: readonly BodyMark[],
+  look: { opacity: number; contrast: number },
 ) {
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(image.rgba), image.width, image.height), 0, 0);
+  const pixels = new Uint8ClampedArray(image.rgba);
+  applyContrast(pixels, look.contrast);
+  ctx.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
+  ctx.save();
+  ctx.globalAlpha = look.opacity;
   for (const pixel of scene.dots) fillDot(ctx, pixel);
   drawBodies(ctx, image, bodies);
   drawGuess(ctx, image, links);
   drawSent(ctx, image, scene.sent);
-  if (!scene.axes || scene.axes.arrows.length === 0) return;
+  if (!scene.axes || scene.axes.arrows.length === 0) {
+    ctx.restore();
+    return;
+  }
   const px = 1 / shownScale(ctx.canvas, image.width, image.height);
   const line = 2.5 * px;
   ctx.beginPath();
@@ -744,6 +803,7 @@ function drawPicture(
     ctx.fillStyle = color;
     ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
   }
+  ctx.restore();
 }
 
 function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDraw) {
@@ -1003,6 +1063,29 @@ function extrinsicFrom(value: unknown): Extrinsic | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function PhoneUrl({ url, place }: { url: string; place: string | null }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    void toCanvas(canvas, url, { scale: 5 }).catch(() => undefined);
+  }, [url]);
+  return (
+    <div className="phone-url">
+      {place ? <p className="place">{place}</p> : null}
+      <p>{url}</p>
+      <canvas ref={canvasRef} role="img" aria-label={`QR code for ${url}`} />
+    </div>
+  );
+}
+
+function placeLabel(index: number, count: number): string | null {
+  if (count < 2) return null;
+  if (index === 0) return "Top";
+  if (index === count - 1) return "Bottom";
+  return null;
 }
 
 function phoneUrlsFrom(value: unknown): string[] {

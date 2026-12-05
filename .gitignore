@@ -231,8 +231,10 @@ node_modules/
 test-results/
 playwright-report/
 blob-report/
+web/cameras.json
 web/calibration-cache.json
 web/calibration-cache.json.tmp
 web/extrinsic.json
 web/extrinsic.json.tmp
 captures/
+.impeccable
