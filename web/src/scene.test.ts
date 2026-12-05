@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Lens, Rigid } from "./anchors";
-import { parseSample, parseSceneMessage, projectSent, rememberSample, sceneMessage } from "./scene";
+import { debugFigures, parseSample, parseSceneMessage, projectSent, rememberSample, sceneMessage } from "./scene";
 
 function round(pixel: { u: number; v: number } | undefined) {
   return pixel ? { u: Math.round(pixel.u), v: Math.round(pixel.v) } : pixel;
@@ -58,7 +58,7 @@ it("hides rigid bodies and sent data on their own switches, and draws a rod cent
   const rod = {
     source: "lab-pc",
     stream: "rod/main",
-    kind: "pose_field",
+    kind: "posture",
     frame: "mocap_world",
     data: {
       s_m: [0, 0.2],
@@ -67,25 +67,58 @@ it("hides rigid bodies and sent data on their own switches, and draws a rod cent
     },
   };
   const samples = [parseSample(wand)!, parseSample(rod)!];
-  expect(projectSent(lens, identity, samples, { bodies: false, external: false })).toEqual({ dots: [], lines: [], triads: [] });
+  expect(projectSent(lens, identity, samples, { bodies: false, external: false })).toEqual({ dots: [], lines: [], triads: [], fins: [] });
   const bodies = projectSent(lens, identity, samples, { bodies: true, external: false });
   expect(bodies.triads.map((triad) => triad.name)).toEqual(["Wand"]);
   expect(bodies.lines).toEqual([]);
+  expect(bodies.fins).toEqual([]);
   const sent = projectSent(lens, identity, samples, { bodies: false, external: true });
   expect(sent.lines).toEqual([[{ u: 320, v: 240 }, { u: 448, v: 240 }]]);
-  expect(sent.triads.every((triad) => triad.name === "")).toBe(true);
+  expect(sent.triads).toEqual([]);
+  const across = sent.fins.find((fin) => fin.name === "x");
+  expect(across?.ribbon.map(round)).toEqual([
+    { u: 320, v: 240 },
+    { u: 448, v: 240 },
+    { u: 499, v: 240 },
+    { u: 371, v: 240 },
+  ]);
+  expect(sent.fins.map((fin) => fin.name)).toEqual(["x", "y", "z"]);
 });
 
-it("rejects a pose field whose stations disagree", () => {
+it("puts debug points, two turned bodies, and a rod in front of the camera", () => {
+  const drawn = projectSent(lens, identity, debugFigures(), layers);
+  expect(drawn.dots).toHaveLength(4);
+  expect(drawn.lines).toHaveLength(1);
+  expect(drawn.fins.map((fin) => fin.name)).toEqual(["x", "y", "z"]);
+  const tips = drawn.triads.map((triad) => ({
+    name: triad.name,
+    right: (triad.arrows.find((arrow) => arrow.name === "x")?.tip.u ?? 0) > triad.origin.u,
+    down: (triad.arrows.find((arrow) => arrow.name === "x")?.tip.v ?? 0) > triad.origin.v,
+  }));
+  expect(tips).toEqual([
+    { name: "DebugA", right: true, down: false },
+    { name: "DebugB", right: false, down: true },
+  ]);
+  const bodies = projectSent(lens, identity, debugFigures(), { bodies: true, external: false });
+  expect(bodies.triads).toHaveLength(2);
+  expect(bodies.dots).toEqual([]);
+  expect(bodies.fins).toEqual([]);
+  const stream = projectSent(lens, identity, debugFigures(), { bodies: false, external: true });
+  expect(stream.triads).toEqual([]);
+  expect(stream.dots).toHaveLength(4);
+  expect(stream.fins).toHaveLength(3);
+});
+
+it("rejects a posture whose stations disagree", () => {
   expect(parseSample({
     stream: "rod/main",
-    kind: "pose_field",
+    kind: "posture",
     frame: "mocap_world",
     data: { positions_m: [[0, 0, 1]], quaternions_xyzw: [[0, 0, 0, 1], [0, 0, 0, 1]] },
   })).toBeNull();
   expect(parseSample({
     stream: "rod/main",
-    kind: "pose_field",
+    kind: "posture",
     frame: "mocap_world",
     data: { s_m: [0.2, 0], positions_m: [[0, 0, 1], [0.1, 0, 1]], quaternions_xyzw: [[0, 0, 0, 1], [0, 0, 0, 1]] },
   })).toBeNull();

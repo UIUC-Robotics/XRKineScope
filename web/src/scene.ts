@@ -22,7 +22,7 @@ export type SceneSample =
       readonly stream: string;
       readonly source: string;
       readonly frame: SceneFrame;
-      readonly kind: "pose_field";
+      readonly kind: "posture";
       readonly positions: readonly Vec3[];
       readonly rotations: readonly Quat[];
     };
@@ -38,16 +38,24 @@ export type Triad = {
   readonly arrows: readonly { readonly name: "x" | "y" | "z"; readonly tip: Pixel }[];
 };
 
+export type Fin = {
+  readonly name: "x" | "y" | "z";
+  readonly ribbon: readonly Pixel[];
+  readonly ribs: readonly { readonly origin: Pixel; readonly tip: Pixel }[];
+};
+
 export type SentDraw = {
   readonly dots: readonly Pixel[];
   readonly lines: readonly (readonly Pixel[])[];
   readonly triads: readonly Triad[];
+  readonly fins: readonly Fin[];
 };
 
 type Quat = readonly [number, number, number, number];
 
 const POSE_AXIS_M = 0.3;
-const ROD_AXIS_M = 0.08;
+const FIN_M = 0.08;
+const RIB_STRIDE = 6;
 // shortcut: 32 streams and 2000 points, raise both if one sender needs more
 const MAX_STREAMS = 32;
 const MAX_POINTS = 2000;
@@ -92,6 +100,7 @@ export function projectSent(
   const dots: Pixel[] = [];
   const lines: Pixel[][] = [];
   const triads: Triad[] = [];
+  const fins: Fin[] = [];
   for (const sample of samples) {
     if (!visible(sample, layers)) continue;
     const pose = sample.frame === "camera" ? CAMERA_FRAME : cameraPose;
@@ -107,19 +116,11 @@ export function projectSent(
       if (triad) triads.push(triad);
       continue;
     }
-    const line: Pixel[] = [];
-    for (let index = 0; index < sample.positions.length; index += 1) {
-      const position = sample.positions[index];
-      const rotation = sample.rotations[index];
-      if (!position || !rotation) continue;
-      const pixel = project(lens, pose, position);
-      if (pixel) line.push(pixel);
-      const triad = projectTriad(lens, pose, "", position, rotation, ROD_AXIS_M);
-      if (triad) triads.push(triad);
-    }
-    if (line.length >= 2) lines.push(line);
+    const posture = projectPosture(lens, pose, sample.positions, sample.rotations);
+    lines.push(...posture.lines);
+    fins.push(...posture.fins);
   }
-  return { dots, lines, triads };
+  return { dots, lines, triads, fins };
 }
 
 function visible(sample: SceneSample, layers: SceneLayers): boolean {
@@ -129,6 +130,72 @@ function visible(sample: SceneSample, layers: SceneLayers): boolean {
 
 function label(stream: string): string {
   return stream.startsWith("vrpn/") ? stream.slice(5) : stream;
+}
+
+function projectPosture(
+  lens: Lens,
+  pose: Rigid,
+  positions: readonly Vec3[],
+  rotations: readonly Quat[],
+): { lines: Pixel[][]; fins: Fin[] } {
+  const lines: Pixel[][] = [];
+  const fins: Fin[] = [];
+  let run: { center: Pixel; tips: readonly [Pixel, Pixel, Pixel] }[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    if (run.length >= 2) lines.push(run.map((station) => station.center));
+    for (let axis = 0; axis < AXES.length; axis += 1) {
+      const name = AXES[axis]?.[0];
+      if (!name) continue;
+      const tips = run.map((station) => station.tips[axis]).filter((tip): tip is Pixel => tip !== undefined);
+      const ribbon = [...run.map((station) => station.center), ...tips.reverse()];
+      const ribs: { origin: Pixel; tip: Pixel }[] = [];
+      for (let index = 0; index < run.length; index += RIB_STRIDE) {
+        const station = run[index];
+        const tip = station?.tips[axis];
+        if (station && tip) ribs.push({ origin: station.center, tip });
+      }
+      const last = run[run.length - 1];
+      const lastTip = last?.tips[axis];
+      if (last && lastTip && (run.length - 1) % RIB_STRIDE !== 0) ribs.push({ origin: last.center, tip: lastTip });
+      fins.push({ name, ribbon, ribs });
+    }
+    run = [];
+  };
+  for (let index = 0; index < positions.length; index += 1) {
+    const position = positions[index];
+    const rotation = rotations[index];
+    const station = position && rotation ? projectStation(lens, pose, position, rotation) : null;
+    if (!station) {
+      flush();
+      continue;
+    }
+    run.push(station);
+  }
+  flush();
+  return { lines, fins };
+}
+
+function projectStation(
+  lens: Lens,
+  pose: Rigid,
+  position: Vec3,
+  rotation: Quat,
+): { center: Pixel; tips: readonly [Pixel, Pixel, Pixel] } | null {
+  const center = project(lens, pose, position);
+  if (!center) return null;
+  const tips: Pixel[] = [];
+  for (const [, axis] of AXES) {
+    const turned = rotate(rotation, [axis[0] * FIN_M, axis[1] * FIN_M, axis[2] * FIN_M]);
+    const tip = project(lens, pose, [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]]);
+    if (!tip) return null;
+    tips.push(tip);
+  }
+  const x = tips[0];
+  const y = tips[1];
+  const z = tips[2];
+  if (!x || !y || !z) return null;
+  return { center, tips: [x, y, z] };
 }
 
 function projectTriad(
@@ -183,12 +250,12 @@ export function parseSample(value: unknown): SceneSample | null {
     if (!position || !rotation) return null;
     return { stream, source, frame, kind: "pose", position, rotation };
   }
-  if (value.kind === "pose_field") {
+  if (value.kind === "posture") {
     const positions = vecList(value.data.positions_m, 1);
     const rotations = quatList(value.data.quaternions_xyzw);
     if (!positions || !rotations || positions.length !== rotations.length) return null;
     if (!increasing(value.data.s_m, positions.length)) return null;
-    return { stream, source, frame, kind: "pose_field", positions, rotations };
+    return { stream, source, frame, kind: "posture", positions, rotations };
   }
   return null;
 }
@@ -252,6 +319,56 @@ function quat(value: unknown): Quat | null {
   const norm = Math.hypot(x, y, z, w);
   if (!(norm > 1e-8)) return null;
   return [x / norm, y / norm, z / norm, w / norm];
+}
+
+export function debugFigures(): readonly SceneSample[] {
+  const stations = 9;
+  const positions: Vec3[] = [];
+  const rotations: Quat[] = [];
+  for (let index = 0; index < stations; index += 1) {
+    const along = index / (stations - 1);
+    const roll = (along * Math.PI) / 4;
+    positions.push([-0.18 + 0.36 * along, 0.14 + 0.03 * Math.sin(along * Math.PI), 0.72]);
+    rotations.push([Math.sin(roll), 0, 0, Math.cos(roll)]);
+  }
+  return [
+    {
+      stream: "debug/points",
+      source: "debug",
+      frame: "camera",
+      kind: "point_cloud",
+      positions: [
+        [-0.12, -0.08, 0.7],
+        [0.12, -0.08, 0.7],
+        [0, 0.1, 0.75],
+        [-0.04, 0.02, 0.9],
+      ],
+    },
+    {
+      stream: "vrpn/DebugA",
+      source: "vrpn",
+      frame: "camera",
+      kind: "pose",
+      position: [-0.14, 0.02, 0.65],
+      rotation: [0, 0, 0, 1],
+    },
+    {
+      stream: "vrpn/DebugB",
+      source: "vrpn",
+      frame: "camera",
+      kind: "pose",
+      position: [0.16, -0.04, 0.8],
+      rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2],
+    },
+    {
+      stream: "debug/rod",
+      source: "debug",
+      frame: "camera",
+      kind: "posture",
+      positions,
+      rotations,
+    },
+  ];
 }
 
 function text(value: unknown, max: number): string | null {

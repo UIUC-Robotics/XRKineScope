@@ -124,7 +124,7 @@ Example rod sample (world-referenced; two stations for illustration):
   "version": 1,
   "source": "rod-estimator",
   "stream": "rod/main",
-  "kind": "pose_field",
+  "kind": "posture",
   "frame": "mocap_world",
   "clock_id": "producer-01",
   "timestamp_ns": "1234567890",
@@ -137,14 +137,14 @@ Example rod sample (world-referenced; two stations for illustration):
 }
 ```
 
-Wire timestamps as decimal strings to avoid JavaScript precision loss; internally use integer ns. `point_cloud`: positions_m, optional IDs/colors; `pose`: position_m, quaternion_xyzw; `pose_field`: strictly increasing material coordinates, positions and quaternions of equal length; `imu`: acceleration, angular velocity, validity; internal camera frame metadata references media rather than base64 video. Envelope is stable; style is separate scene configuration, not mixed into measurement payload. Define frame registration as versioned static transform or timestamped parent transform, reject cycles. Default external frame is explicit W only when declared, not guessed.
+Wire timestamps as decimal strings to avoid JavaScript precision loss; internally use integer ns. `point_cloud`: positions_m, optional IDs/colors; `pose`: position_m, quaternion_xyzw; `posture`: strictly increasing material coordinates, positions and quaternions of equal length; `imu`: acceleration, angular velocity, validity; internal camera frame metadata references media rather than base64 video. Envelope is stable; style is separate scene configuration, not mixed into measurement payload. Define frame registration as versioned static transform or timestamped parent transform, reject cycles. Default external frame is explicit W only when declared, not guessed.
 
 SDK target (proposed, not existing APIs):
 
 ```python
 async with XRKineScopeClient(url, token=token) as xr:
-    await xr.register_stream("rod/main", kind="pose_field", frame="mocap_world")
-    await xr.publish_pose_field("rod/main", s, p, q, timestamp_ns=t)
+    await xr.register_stream("rod/main", kind="posture", frame="mocap_world")
+    await xr.publish_posture("rod/main", s, p, q, timestamp_ns=t)
     await xr.start_recording(name="trial_001")
 ```
 

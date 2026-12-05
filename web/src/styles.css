@@ -60,6 +60,14 @@ body,
   width: min(20rem, 100%);
 }
 
+.camera {
+  margin: 0;
+  color: #f4f4f6;
+  font-size: 16px;
+  font-weight: 600;
+  text-shadow: 0 1px 2px #000;
+}
+
 .name label {
   gap: 6px;
   color: #f4f4f6;
@@ -112,8 +120,47 @@ body,
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.82) 36%);
 }
 
-.bar .panel {
-  margin-left: auto;
+.bar.phone > button {
+  order: 2;
+}
+
+.bar.phone > .status,
+.bar.phone > .count {
+  order: 1;
+  flex-basis: 100%;
+}
+
+button.panel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 8px 10px;
+  border-color: #4a4e59;
+  background: #1c1e26;
+  color: #f4f4f6;
+}
+
+button.panel svg {
+  display: block;
+  flex: none;
+}
+
+button.panel:hover:not(:disabled),
+button.panel:active:not(:disabled) {
+  border-color: #c5c6cc;
+  background: #262833;
+  color: #f4f4f6;
+}
+
+.aside .panel {
+  align-self: flex-end;
+}
+
+.stage .panel {
+  position: absolute;
+  z-index: 2;
+  top: 16px;
+  right: 16px;
 }
 
 label {
@@ -134,17 +181,32 @@ input {
 }
 
 button {
-  border: 0;
-  border-radius: 6px;
-  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 8px 14px;
   background: #eceae4;
   color: #15161a;
-  font: 16px/1.2 system-ui, sans-serif;
+  font: 500 14px/1.2 system-ui, sans-serif;
   touch-action: manipulation;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: #fff;
+}
+
+button:active:not(:disabled) {
+  background: #d8d4cb;
+}
+
+button:focus-visible {
+  outline: 2px solid #eceae4;
+  outline-offset: 2px;
 }
 
 button:disabled {
   opacity: 0.45;
+  cursor: default;
 }
 
 .status,
@@ -173,8 +235,14 @@ button:disabled {
 }
 
 .wait.links {
-  align-content: start;
-  padding-top: 32px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: end;
+  align-items: end;
+  justify-content: flex-end;
+  gap: 20px 28px;
+  padding: 24px 20px 100px;
+  text-align: right;
 }
 
 .wait p {
@@ -183,8 +251,13 @@ button:disabled {
 
 .phone-url {
   display: grid;
-  justify-items: center;
+  justify-items: end;
   gap: 10px;
+  max-width: min(28rem, 100%);
+}
+
+.phone-url p {
+  overflow-wrap: anywhere;
 }
 
 .place {
@@ -256,16 +329,55 @@ button:disabled {
 .layers label {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
   color: #f4f4f6;
   font-size: 16px;
 }
 
-.layers input {
-  width: 1rem;
-  height: 1rem;
+.layers input[type="checkbox"] {
+  box-sizing: border-box;
+  flex: none;
+  width: 36px;
+  height: 22px;
   margin: 0;
   padding: 0;
+  border: 1px solid #4a4e59;
+  border-radius: 999px;
+  background: #121318;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.layers input[type="checkbox"]::after {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 2px;
+  border-radius: 50%;
+  background: #eceae4;
+  transition: margin-left 140ms ease;
+}
+
+.layers input[type="checkbox"]:checked {
+  border-color: #eceae4;
+  background: #eceae4;
+}
+
+.layers input[type="checkbox"]:checked::after {
+  margin-left: 16px;
+  background: #15161a;
+}
+
+.layers input[type="checkbox"]:hover {
+  border-color: #c5c6cc;
+}
+
+.layers input[type="checkbox"]:focus-visible {
+  outline: 2px solid #eceae4;
+  outline-offset: 2px;
 }
 
 .layers label.tune {
@@ -316,13 +428,24 @@ button.marker {
   justify-content: space-between;
   gap: 12px;
   width: 100%;
+  border-radius: 12px;
+  border-color: #34363f;
+  padding: 10px 12px;
   text-align: left;
   background: #1c1e26;
   color: #eceae4;
   font-variant-numeric: tabular-nums;
 }
 
-button.marker.on {
+button.marker:hover:not(:disabled) {
+  border-color: #c5c6cc;
+  background: #262833;
+  color: #f4f4f6;
+}
+
+button.marker.on,
+button.marker.on:hover:not(:disabled) {
+  border-color: #eceae4;
   background: #eceae4;
   color: #15161a;
 }

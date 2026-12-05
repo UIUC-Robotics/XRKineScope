@@ -30,10 +30,10 @@ test("the desktop waits for a phone and refuses a shutter with none connected", 
   await expect(page.getByText("Markers in millimeters")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Space sync" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Calibrate" })).toBeDisabled();
-  await expect(page.getByRole("checkbox", { name: "Origin" })).toBeChecked();
-  await expect(page.getByRole("checkbox", { name: "Rigid bodies" })).toBeChecked();
-  await expect(page.getByRole("checkbox", { name: "Marker positions" })).toBeChecked();
-  await expect(page.getByRole("checkbox", { name: "Stream" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Origin" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Rigid bodies" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Marker positions" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Stream" })).toBeChecked();
   const opacity = page.getByRole("slider", { name: /Data opacity/ });
   const contrast = page.getByRole("slider", { name: /Background contrast/ });
   await expect(opacity).toHaveValue("1");
@@ -42,16 +42,19 @@ test("the desktop waits for a phone and refuses a shutter with none connected", 
   await expect(page.getByRole("slider", { name: "Data opacity 50%" })).toHaveValue("0.5");
   await contrast.fill("1.5");
   await expect(page.getByRole("slider", { name: "Background contrast 150%" })).toHaveValue("1.5");
-  await page.getByRole("checkbox", { name: "Marker positions" }).uncheck();
-  await expect(page.getByRole("checkbox", { name: "Marker positions" })).not.toBeChecked();
-  await page.getByRole("checkbox", { name: "Stream" }).uncheck();
-  await expect(page.getByRole("checkbox", { name: "Stream" })).not.toBeChecked();
+  await page.getByRole("switch", { name: "Marker positions" }).uncheck();
+  await expect(page.getByRole("switch", { name: "Marker positions" })).not.toBeChecked();
+  await page.getByRole("switch", { name: "Stream" }).uncheck();
+  await expect(page.getByRole("switch", { name: "Stream" })).not.toBeChecked();
   await page.getByRole("button", { name: "Take image" }).click();
   await expect(page.getByText("The phone is not connected.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show panel" })).toHaveCount(0);
   await page.getByRole("button", { name: "Hide panel" }).click();
   await expect(page.getByText("No camera connected.")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Hide panel" })).toHaveCount(0);
   await page.getByRole("button", { name: "Show panel" }).click();
   await expect(page.getByText("No camera connected.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show panel" })).toHaveCount(0);
 });
 
 test("the phone keeps an id, opens the camera, and will not calibrate from zero views", async ({ page }) => {

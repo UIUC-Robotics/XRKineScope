@@ -1,5 +1,5 @@
 import { toCanvas } from "qrcode";
-import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   MIN_ANCHORS,
@@ -30,7 +30,7 @@ import { unpackFrame, type CameraSummary } from "./cameras";
 import { parseCameraLinks, parseNote, type CameraLink, type CaptureCommand } from "./control";
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
-import { parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
 import { applyContrast } from "./tone";
 import "./styles.css";
 
@@ -78,7 +78,10 @@ function DesktopApp() {
   const [bodyPick, setBodyPick] = useState<BodyPick | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   const [layout, setLayout] = useState(0);
+  const [debug, setDebug] = useState(false);
   const pictureRef = useRef<HTMLCanvasElement | null>(null);
+  const debugHold = useRef<number | null>(null);
+  const debugTaps = useRef<number[]>([]);
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
@@ -319,8 +322,9 @@ function DesktopApp() {
       cache,
       extrinsic,
       freeze ? null : markers,
-      freeze ? [] : samples,
+      debug ? [...(freeze ? [] : samples), ...debugFigures()] : freeze ? [] : samples,
       { origin: showOrigin, bodies: showBodies, markers: showMarkers, external: showStream },
+      debug,
     );
     const failedBodies =
       showBodies && attempt && cache && freeze
@@ -334,7 +338,7 @@ function DesktopApp() {
       failedBodies.length > 0 ? failedBodies : scene.bodies,
       { opacity: dataOpacity, contrast },
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showMarkers, showStream, attempt, phase, dataOpacity, contrast]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showMarkers, showStream, attempt, phase, dataOpacity, contrast, debug]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -385,6 +389,38 @@ function DesktopApp() {
       event.clientX,
       event.clientY,
     );
+  }
+
+  // shortcut: one finger stays down, another taps three times within 500 ms. Double tap is the phone IMU readout.
+  function onDebugDown(event: PointerEvent<HTMLCanvasElement>) {
+    if (clickable || debugHold.current !== null) return;
+    debugHold.current = event.pointerId;
+    debugTaps.current = [];
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function onDebugUp(event: PointerEvent<HTMLCanvasElement>) {
+    if (event.pointerId === debugHold.current) {
+      debugHold.current = null;
+      debugTaps.current = [];
+      return;
+    }
+    if (clickable || debugHold.current === null) return;
+    const now = performance.now();
+    const recent = debugTaps.current.filter((time) => now - time < 500);
+    recent.push(now);
+    if (recent.length < 3) {
+      debugTaps.current = recent;
+      return;
+    }
+    debugTaps.current = [];
+    setDebug((on) => !on);
+  }
+
+  function onDebugCancel(event: PointerEvent<HTMLCanvasElement>) {
+    if (event.pointerId !== debugHold.current) return;
+    debugHold.current = null;
+    debugTaps.current = [];
   }
 
   function onPictureClick(event: MouseEvent<HTMLCanvasElement>) {
@@ -512,7 +548,11 @@ function DesktopApp() {
             ref={pictureRef}
             className={clickable ? "fill aim" : "fill"}
             aria-label="Phone picture"
+            style={{ touchAction: "none" }}
             onClick={clickable ? onPictureClick : undefined}
+            onPointerDown={onDebugDown}
+            onPointerUp={onDebugUp}
+            onPointerCancel={onDebugCancel}
             onMouseMove={clickable ? onPictureMove : undefined}
             onMouseLeave={clickable ? () => setAim(null) : undefined}
           />
@@ -543,19 +583,32 @@ function DesktopApp() {
           <button type="button" onClick={() => sendCommand("record")}>
             {recording ? "Stop" : "Record"}
           </button>
+          {status ? <p className="status">{status}</p> : null}
+        </div>
+        {panelOpen ? null : (
           <button
             type="button"
             className="panel"
-            aria-expanded={panelOpen}
+            aria-expanded={false}
             aria-controls="side-panel"
-            onClick={() => setPanelOpen((open) => !open)}
+            onClick={() => setPanelOpen(true)}
           >
-            {panelOpen ? "Hide panel" : "Show panel"}
+            <PanelGlyph open={false} />
+            Show panel
           </button>
-          {status ? <p className="status">{status}</p> : null}
-        </div>
+        )}
       </div>
       <aside id="side-panel" className={panelOpen ? "aside" : "aside shut"} aria-label="Markers">
+        <button
+          type="button"
+          className="panel"
+          aria-expanded={true}
+          aria-controls="side-panel"
+          onClick={() => setPanelOpen(false)}
+        >
+          <PanelGlyph open />
+          Hide panel
+        </button>
         <p className="count">Cameras</p>
         {links.length === 0 ? <p className="status">No camera connected.</p> : null}
         <ul className="markers">
@@ -649,21 +702,22 @@ function DesktopApp() {
             />
           </label>
           <label>
-            <input type="checkbox" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
             Origin
+            <input type="checkbox" role="switch" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
           </label>
           <label>
-            <input type="checkbox" checked={showBodies} onChange={(event) => setShowBodies(event.target.checked)} />
             Rigid bodies
+            <input type="checkbox" role="switch" checked={showBodies} onChange={(event) => setShowBodies(event.target.checked)} />
           </label>
           <label>
-            <input type="checkbox" checked={showMarkers} onChange={(event) => setShowMarkers(event.target.checked)} />
             Marker positions
+            <input type="checkbox" role="switch" checked={showMarkers} onChange={(event) => setShowMarkers(event.target.checked)} />
           </label>
           <label>
-            <input type="checkbox" checked={showStream} onChange={(event) => setShowStream(event.target.checked)} />
             Stream
+            <input type="checkbox" role="switch" checked={showStream} onChange={(event) => setShowStream(event.target.checked)} />
           </label>
+          {debug ? <p className="count">Debug figures</p> : null}
         </div>
         {freeze && bodyPick ? (
           <>
@@ -717,9 +771,21 @@ function DesktopApp() {
   );
 }
 
+function PanelGlyph({ open }: { open: boolean }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M11.25 2.5v13" stroke="currentColor" strokeWidth="1.4" />
+      {open ? <rect x="11.25" y="4.1" width="3.6" height="9.8" rx="0.6" fill="currentColor" /> : null}
+    </svg>
+  );
+}
+
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 
 const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
+
+const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
 
 function sceneFor(
   image: RgbaImage | null,
@@ -728,24 +794,33 @@ function sceneFor(
   markers: readonly Marker[] | null,
   samples: readonly SceneSample[],
   layers: { origin: boolean; bodies: boolean; markers: boolean; external: boolean },
+  debug: boolean,
 ): { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw } {
-  const empty = { dots: [], axes: null, bodies: [], sent: { dots: [], lines: [], triads: [] } };
-  if (!image || !cache || !extrinsic || extrinsic.width !== image.width || extrinsic.height !== image.height) return empty;
-  const lens = scaledLens(cache, image.width, image.height);
+  const empty = { dots: [], axes: null, bodies: [], sent: { dots: [], lines: [], triads: [], fins: [] } };
+  if (!image) return empty;
+  const fitted = extrinsic && extrinsic.width === image.width && extrinsic.height === image.height ? extrinsic.pose : null;
+  const lens = cache ? scaledLens(cache, image.width, image.height) : debug ? standInLens(image.width, image.height) : null;
+  if (!lens || (!fitted && !debug)) return empty;
+  const pose = fitted ?? STAND_IN;
   const dots: Pixel[] = [];
   if (layers.markers && markers) {
     for (const marker of markers) {
       if (rigidBodyName(marker.id)) continue;
-      const pixel = project(lens, extrinsic.pose, marker.position);
+      const pixel = project(lens, pose, marker.position);
       if (pixel) dots.push(pixel);
     }
   }
   return {
     dots,
-    axes: layers.origin ? originAxes(lens, extrinsic.pose) : null,
-    bodies: layers.bodies && markers ? rigidBodies(lens, extrinsic.pose, markers) : [],
-    sent: projectSent(lens, extrinsic.pose, samples, layers),
+    axes: layers.origin ? originAxes(lens, pose) : null,
+    bodies: layers.bodies && markers ? rigidBodies(lens, pose, markers) : [],
+    sent: projectSent(lens, pose, samples, layers),
   };
+}
+
+function standInLens(width: number, height: number): Lens {
+  const focal = Math.max(width, height);
+  return { fx: focal, fy: focal, cx: width / 2, cy: height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 };
 }
 
 type BodyMark = { readonly name: string; readonly dots: readonly Pixel[] };
@@ -807,20 +882,25 @@ function drawPicture(
 }
 
 function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDraw) {
-  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0) return;
+  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0) return;
   const px = 1 / shownScale(ctx.canvas, image.width, image.height);
   const line = 2.5 * px;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.font = `${14 * px}px sans-serif`;
-  ctx.strokeStyle = "#f4f4f6";
+  for (const fin of sent.fins) fillFin(ctx, fin);
+  ctx.strokeStyle = "#e6e6e6";
   ctx.lineWidth = line;
-  for (const points of sent.lines) {
-    const first = points[0];
-    if (!first) continue;
+  for (const points of sent.lines) strokePath(ctx, points);
+  for (const fin of sent.fins) {
+    strokePath(ctx, fin.ribbon, "#ffffff", px, true);
+    ctx.strokeStyle = AXIS_COLOR[fin.name];
+    ctx.lineWidth = 2 * px;
     ctx.beginPath();
-    ctx.moveTo(first.u, first.v);
-    for (const point of points.slice(1)) ctx.lineTo(point.u, point.v);
+    for (const rib of fin.ribs) {
+      ctx.moveTo(rib.origin.u, rib.origin.v);
+      ctx.lineTo(rib.tip.u, rib.tip.v);
+    }
     ctx.stroke();
   }
   for (const pixel of sent.dots) fillDot(ctx, pixel);
@@ -830,6 +910,32 @@ function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDra
     ctx.fillStyle = "#f4f4f6";
     ctx.fillText(triad.name, triad.origin.u + 8 * px, triad.origin.v - 8 * px);
   }
+}
+
+function fillFin(ctx: CanvasRenderingContext2D, fin: SentDraw["fins"][number]) {
+  if (fin.ribbon.length < 3) return;
+  trace(ctx, fin.ribbon, true);
+  ctx.save();
+  ctx.globalAlpha *= 0.3;
+  ctx.fillStyle = AXIS_COLOR[fin.name];
+  ctx.fill();
+  ctx.restore();
+}
+
+function strokePath(ctx: CanvasRenderingContext2D, points: readonly Pixel[], color?: string, width?: number, close = false) {
+  if (color) ctx.strokeStyle = color;
+  if (width !== undefined) ctx.lineWidth = width;
+  trace(ctx, points, close);
+  ctx.stroke();
+}
+
+function trace(ctx: CanvasRenderingContext2D, points: readonly Pixel[], close: boolean) {
+  const first = points[0];
+  if (!first) return;
+  ctx.beginPath();
+  ctx.moveTo(first.u, first.v);
+  for (const point of points.slice(1)) ctx.lineTo(point.u, point.v);
+  if (close) ctx.closePath();
 }
 
 function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: readonly BodyMark[]) {
@@ -1036,9 +1142,7 @@ async function readJson(res: Response): Promise<unknown> {
 }
 
 function cameraLabel(id: string, cameras: readonly CameraSummary[]): string {
-  const body = cameras.find((camera) => camera.id === id)?.body;
-  if (body) return body;
-  return id.slice(0, 8);
+  return cameras.find((camera) => camera.id === id)?.body ?? id;
 }
 
 function summariesFrom(value: unknown): CameraSummary[] {

@@ -1,6 +1,6 @@
 # XRKineScope
 
-XRKineScope (XR Kinematic Scope) assist motion capture system puts measured motion on a phone picture. You point a phone at an experiment in an OptiTrack volume. The desktop page draws axis icons, marker rings, and rod stations on that picture, using the saved lens and the camera pose. The phone keeps its own camera and saves the still or the clip there.
+XRKineScope (XR Kinematic Scope) assist motion capture system puts measured motion on a phone picture. You point a phone at an experiment in an OptiTrack volume. The desktop page draws axis icons, marker rings, and rod fins on that picture, using the saved lens and the camera pose. The phone keeps its own camera and saves the still or the clip there.
 
 The two pictures are screenshots of the running pages. The camera picture is a saved clip.
 
@@ -12,7 +12,7 @@ The phone page asks for an ID, then opens the camera. Take image, Record, and Ca
 
 <img src="assets/desktop.jpg" alt="Desktop page. The same lab frame is on the left. The side panel lists lab-cam, Space sync, and the Origin, Rigid bodies, and Sent data switches." width="720">
 
-The desktop page shows that picture once a phone is connected. This shot has no saved calibration, so the icons stay off. Origin draws the world axes. Rigid bodies draws Motive marker sets and VRPN poses. Marker positions draws the unlabeled marker cloud. Stream draws points and rods that arrive on the ingest socket. Take image and Record ask the selected phone to capture.
+The desktop page shows that picture once a phone is connected. This shot has no saved calibration, so the icons stay off. Origin draws the world axes. Rigid bodies draws Motive marker sets and VRPN poses. Marker positions draws the unlabeled marker cloud. Stream draws points, poses, and rod fins that arrive on the ingest socket. Take image and Record ask the selected phone to capture.
 
 ## What you can do
 
@@ -22,7 +22,7 @@ You can do the following from the two pages.
 - Solve the lens from a 9 by 6 checkerboard with 25 mm squares.
 - Pair clicked pixels with Motive markers and save that camera pose.
 - Turn Origin, Rigid bodies, Marker positions, and Stream on or off.
-- Send poses, point clouds, and rod stations as JSON on a WebSocket.
+- Send points, poses, and postures as JSON on a WebSocket.
 
 `PRD.md` is the product specification. The pages live in `web/`.
 
@@ -79,7 +79,7 @@ Click **Space sync** before you click the picture. The page freezes that frame a
 
 Each phone uses the ID typed on its page. The desktop lists the phones that are connected. Pick one to see its picture. Take image and Record go to that phone. The phones share one Motive marker cloud.
 
-Click a marker in the frozen picture. `[` and `]` change the ring radius. The click itself is the marker position. Then click the matching row in the list. A row already used stays disabled. Pair at least five markers. Click **Calibrate**. If the clicks land within 5 pixels, the page lists the rigid bodies in that frozen frame. Those names are the Motive asset names, the same names VRPN streams. Pick the body taped to that phone and click **OK**. The page writes that camera's pose and body name to `web/cameras.json`. Another camera cannot take the same rigid body. The live cloud, the rigid-body figures, and the origin arrows use the camera you have selected. **Origin** hides the axes. **Rigid bodies** hides the marker-set figures and a `vrpn` pose. **Marker positions** hides the unlabeled marker cloud. **Stream** hides points, other poses, and rods. A calibration saved before this file is kept by the first camera that connects.
+Click a marker in the frozen picture. `[` and `]` change the ring radius. The click itself is the marker position. Then click the matching row in the list. A row already used stays disabled. Pair at least five markers. Click **Calibrate**. If the clicks land within 5 pixels, the page lists the rigid bodies in that frozen frame. Those names are the Motive asset names, the same names VRPN streams. Pick the body taped to that phone and click **OK**. The page writes that camera's pose and body name to `web/cameras.json`. Another camera cannot take the same rigid body. The live cloud, the rigid-body figures, and the origin arrows use the camera you have selected. **Origin** hides the axes. **Rigid bodies** hides the marker-set figures and a `vrpn` pose. **Marker positions** hides the unlabeled marker cloud. **Stream** hides points, poses, and postures. A calibration saved before this file is kept by the first camera that connects.
 
 **Undo** drops the pending click, or the last pair when no click is pending. **Reset** drops the pairs and the pending click and keeps the frozen frame. **Cancel** drops the pairs from this freeze and returns to the live picture. A pose already saved stays.
 
@@ -185,14 +185,14 @@ Points:
 }
 ```
 
-A rod. `s_m` is optional. When present it must increase along the rod, and it must have one entry per station.
+A posture is a rod, a continuum of poses along one coordinate. Each quaternion is that station's director frame. The page draws the centerline and three fins: red along the frame's x axis, green along y, and blue along z. A fin is the ribbon from the centerline out to that director, with a rib every few stations. `s_m` is optional. When present it must increase along the rod, and it must have one entry per station.
 
 ```json
 {
   "version": 1,
   "source": "lab-pc",
   "stream": "rod/main",
-  "kind": "pose_field",
+  "kind": "posture",
   "frame": "mocap_world",
   "data": {
     "s_m": [0, 0.2],
@@ -202,7 +202,7 @@ A rod. `s_m` is optional. When present it must increase along the rod, and it mu
 }
 ```
 
-Python, C++, and Rust can send that JSON. Open a language. Each loop sends the point cloud again, which replaces `points/tips`. From another machine, use the printed ingest address instead of `127.0.0.1:8731`.
+Python, C++, and Rust send a moving point, a moving pose, and a moving posture. Each loop replaces `points/tip`, `pose/body`, and `rod/main`. From another machine, use the printed ingest address instead of `127.0.0.1:8731`.
 
 <details open>
 <summary>Python</summary>
@@ -214,21 +214,70 @@ python3 -m pip install websockets
 ```python
 import asyncio
 import json
+import math
+import time
 import websockets
 
-sample = {
-    "version": 1,
-    "source": "lab-pc",
-    "stream": "points/tips",
-    "kind": "point_cloud",
-    "frame": "mocap_world",
-    "data": {"positions_m": [[0.1, 0.2, 0.3], [0.2, 0.2, 0.3]]},
-}
+def point(t):
+    return {
+        "version": 1,
+        "source": "lab-pc",
+        "stream": "points/tip",
+        "kind": "point_cloud",
+        "frame": "mocap_world",
+        "data": {"positions_m": [[0.25 * math.cos(t), 0.25 * math.sin(t), 0.2]]},
+    }
+
+def pose(t):
+    half = 0.3 * t
+    return {
+        "version": 1,
+        "source": "lab-pc",
+        "stream": "pose/body",
+        "kind": "pose",
+        "frame": "mocap_world",
+        "data": {
+            "position_m": [0.15 * math.cos(t), 0.15 * math.sin(t), 0.45],
+            "quaternion_xyzw": [0, 0, math.sin(half), math.cos(half)],
+        },
+    }
+
+def posture(t):
+    count = 17
+    length = 0.45
+    material = []
+    positions = []
+    quaternions = []
+    for index in range(count):
+        station = length * index / (count - 1)
+        phase = 2 * math.pi * station / length + t
+        slope = 0.06 * 2 * math.pi / length * math.cos(phase)
+        bend = math.atan2(slope, 1) / 2
+        roll = (0.5 * t + 2 * station) / 2
+        material.append(station)
+        positions.append([station - length / 2, 0.06 * math.sin(phase), 0.15 * math.sin(t)])
+        quaternions.append([
+            math.cos(bend) * math.sin(roll),
+            math.sin(bend) * math.sin(roll),
+            math.sin(bend) * math.cos(roll),
+            math.cos(bend) * math.cos(roll),
+        ])
+    return {
+        "version": 1,
+        "source": "lab-pc",
+        "stream": "rod/main",
+        "kind": "posture",
+        "frame": "mocap_world",
+        "data": {"s_m": material, "positions_m": positions, "quaternions_xyzw": quaternions},
+    }
 
 async def main():
     async with websockets.connect("ws://127.0.0.1:8731/v1/ingest") as socket:
+        started = time.monotonic()
         while True:
-            await socket.send(json.dumps(sample))
+            t = time.monotonic() - started
+            for sample in (point(t), pose(t), posture(t)):
+                await socket.send(json.dumps(sample))
             await asyncio.sleep(0.2)
 
 asyncio.run(main())
@@ -239,21 +288,23 @@ asyncio.run(main())
 <details>
 <summary>C++</summary>
 
-Save this as `send-points.cpp`. It opens a TCP socket and writes the WebSocket handshake itself, so a C++17 compiler is enough.
+Save this as `send-scene.cpp`. It opens a TCP socket and writes the WebSocket handshake itself, so a C++17 compiler is enough.
 
 ```
-c++ -std=c++17 -o send-points send-points.cpp
-./send-points
+c++ -std=c++17 -o send-scene send-scene.cpp
+./send-scene
 ```
 
 ```cpp
 #include <arpa/inet.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -289,10 +340,52 @@ bool sendText(int fd, std::string_view text) {
     return writeAll(fd, frame.data(), frame.size());
 }
 
+std::string point(double t) {
+    std::ostringstream out;
+    out << "{\"version\":1,\"source\":\"lab-pc\",\"stream\":\"points/tip\",\"kind\":\"point_cloud\",\"frame\":\"mocap_world\",\"data\":{\"positions_m\":[["
+        << (0.25 * std::cos(t)) << ',' << (0.25 * std::sin(t)) << ",0.2]]}}";
+    return out.str();
+}
+
+std::string pose(double t) {
+    double half = 0.3 * t;
+    std::ostringstream out;
+    out << "{\"version\":1,\"source\":\"lab-pc\",\"stream\":\"pose/body\",\"kind\":\"pose\",\"frame\":\"mocap_world\",\"data\":{\"position_m\":["
+        << (0.15 * std::cos(t)) << ',' << (0.15 * std::sin(t)) << ",0.45],\"quaternion_xyzw\":[0,0,"
+        << std::sin(half) << ',' << std::cos(half) << "]}}";
+    return out.str();
+}
+
+std::string posture(double t) {
+    const int count = 17;
+    const double length = 0.45;
+    std::ostringstream material;
+    std::ostringstream positions;
+    std::ostringstream quaternions;
+    for (int index = 0; index < count; ++index) {
+        if (index) {
+            material << ',';
+            positions << ',';
+            quaternions << ',';
+        }
+        double station = length * index / (count - 1);
+        double phase = 2 * M_PI * station / length + t;
+        double slope = 0.06 * 2 * M_PI / length * std::cos(phase);
+        double bend = std::atan2(slope, 1) / 2;
+        double roll = (0.5 * t + 2 * station) / 2;
+        material << station;
+        positions << '[' << (station - length / 2) << ',' << (0.06 * std::sin(phase)) << ',' << (0.15 * std::sin(t)) << ']';
+        quaternions << '[' << (std::cos(bend) * std::sin(roll)) << ',' << (std::sin(bend) * std::sin(roll)) << ','
+                    << (std::sin(bend) * std::cos(roll)) << ',' << (std::cos(bend) * std::cos(roll)) << ']';
+    }
+    std::ostringstream out;
+    out << "{\"version\":1,\"source\":\"lab-pc\",\"stream\":\"rod/main\",\"kind\":\"posture\",\"frame\":\"mocap_world\",\"data\":{\"s_m\":["
+        << material.str() << "],\"positions_m\":[" << positions.str() << "],\"quaternions_xyzw\":[" << quaternions.str() << "]}}";
+    return out.str();
+}
+
 int main() {
     signal(SIGPIPE, SIG_IGN);
-    const char* sample =
-        R"({"version":1,"source":"lab-pc","stream":"points/tips","kind":"point_cloud","frame":"mocap_world","data":{"positions_m":[[0.1,0.2,0.3],[0.2,0.2,0.3]]}})";
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 1;
     sockaddr_in address{};
@@ -324,7 +417,12 @@ int main() {
         std::cerr << response;
         return 1;
     }
-    while (sendText(fd, sample)) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto started = std::chrono::steady_clock::now();
+    while (true) {
+        double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        if (!sendText(fd, point(t)) || !sendText(fd, pose(t)) || !sendText(fd, posture(t))) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
     std::perror("send");
     return 1;
 }
@@ -336,8 +434,8 @@ int main() {
 <summary>Rust</summary>
 
 ```
-cargo new send-points
-cd send-points
+cargo new send-scene
+cd send-scene
 cargo add tokio --features macros,rt-multi-thread,time
 cargo add tokio-tungstenite futures-util
 ```
@@ -345,20 +443,80 @@ cargo add tokio-tungstenite futures-util
 Replace `src/main.rs` with this, then run `cargo run`.
 
 ```rust
-use std::time::Duration;
+use std::f64::consts::PI;
+use std::time::{Duration, Instant};
 
 use futures_util::SinkExt;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+
+fn point(t: f64) -> String {
+    format!(
+        r#"{{"version":1,"source":"lab-pc","stream":"points/tip","kind":"point_cloud","frame":"mocap_world","data":{{"positions_m":[[{},{},0.2]]}}}}"#,
+        0.25 * t.cos(),
+        0.25 * t.sin()
+    )
+}
+
+fn pose(t: f64) -> String {
+    let half = 0.3 * t;
+    format!(
+        r#"{{"version":1,"source":"lab-pc","stream":"pose/body","kind":"pose","frame":"mocap_world","data":{{"position_m":[{},{},0.45],"quaternion_xyzw":[0,0,{},{}]}}}}"#,
+        0.15 * t.cos(),
+        0.15 * t.sin(),
+        half.sin(),
+        half.cos()
+    )
+}
+
+fn posture(t: f64) -> String {
+    let count = 17;
+    let length = 0.45;
+    let mut material = String::new();
+    let mut positions = String::new();
+    let mut quaternions = String::new();
+    for index in 0..count {
+        if index > 0 {
+            material.push(',');
+            positions.push(',');
+            quaternions.push(',');
+        }
+        let station = length * index as f64 / (count - 1) as f64;
+        let phase = 2.0 * PI * station / length + t;
+        let slope = 0.06 * 2.0 * PI / length * phase.cos();
+        let bend = slope.atan2(1.0) / 2.0;
+        let roll = (0.5 * t + 2.0 * station) / 2.0;
+        material.push_str(&station.to_string());
+        positions.push_str(&format!(
+            "[{},{},{}]",
+            station - length / 2.0,
+            0.06 * phase.sin(),
+            0.15 * t.sin()
+        ));
+        quaternions.push_str(&format!(
+            "[{},{},{},{}]",
+            bend.cos() * roll.sin(),
+            bend.sin() * roll.sin(),
+            bend.sin() * roll.cos(),
+            bend.cos() * roll.cos()
+        ));
+    }
+    format!(
+        r#"{{"version":1,"source":"lab-pc","stream":"rod/main","kind":"posture","frame":"mocap_world","data":{{"s_m":[{material}],"positions_m":[{positions}],"quaternions_xyzw":[{quaternions}]}}}}"#
+    )
+}
 
 #[tokio::main]
 async fn main() {
     let (mut socket, _) = connect_async("ws://127.0.0.1:8731/v1/ingest")
         .await
         .expect("connect");
-    let sample = r#"{"version":1,"source":"lab-pc","stream":"points/tips","kind":"point_cloud","frame":"mocap_world","data":{"positions_m":[[0.1,0.2,0.3],[0.2,0.2,0.3]]}}"#;
+    let started = Instant::now();
     loop {
-        socket.send(Message::text(sample)).await.expect("send");
+        let t = started.elapsed().as_secs_f64();
+        for sample in [point(t), pose(t), posture(t)] {
+            socket.send(Message::text(sample)).await.expect("send");
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
@@ -366,6 +524,6 @@ async fn main() {
 
 </details>
 
-`node web/publish-scene.mjs` sends the Wand pose and that rod to `127.0.0.1:8733`. Pass the Mac's address to send from another machine that has this repository: `node web/publish-scene.mjs 192.168.1.242`.
+`node web/publish-scene.mjs` sends the same moving point, pose, and posture to `127.0.0.1:8733`. Pass the Mac's address to send from another machine that has this repository: `node web/publish-scene.mjs 192.168.1.242`.
 
 A pose message draws the body. It does not move the camera. The saved pose from **Calibrate** is still the one that projects these points.
