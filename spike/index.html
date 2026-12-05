@@ -29,7 +29,8 @@
       #record:disabled {
         opacity: 0.4;
       }
-      #clip {
+      #clip,
+      #rod {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         max-width: 100%;
@@ -104,6 +105,7 @@
     <button id="record" type="button" disabled>Record</button>
     <button id="motion" type="button" aria-pressed="false">Show motion</button>
     <button id="synthetic" type="button">Synthetic frame</button>
+    <button id="rod-demo" type="button">Show rod</button>
     <button id="save" type="button">Save image</button>
     <p id="status">Idle.</p>
     <pre id="clip">phase idle</pre>
@@ -116,6 +118,7 @@
       <canvas id="overlay"></canvas>
     </div>
     <p id="pixels"></p>
+    <pre id="rod">rod none</pre>
     <video id="playback" controls playsinline hidden></video>
     <a id="download" hidden download="clip.webm">Download clip</a>
     <script type="module" src="./app.mjs"></script>

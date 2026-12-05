@@ -10,6 +10,7 @@ import {
 } from "./clip.mjs";
 import { formatMotion, motionSample } from "./imu.mjs";
 import { fakeScene, projectPoint } from "./project.mjs";
+import { demoRod, formatRod, loadCalibration, projectPoseField } from "./rod.mjs";
 
 const video = document.querySelector("#video");
 const overlay = document.querySelector("#overlay");
@@ -39,8 +40,11 @@ const view = {
   width: 0,
   height: 0,
   projected: [],
+  rod: [],
 };
 
+let rodSample = null;
+let calibrationState = null;
 let clip = { phase: "idle" };
 let recorder = null;
 let frameHandle = 0;
@@ -66,6 +70,33 @@ function paint(includeFrame) {
     ctx.fillStyle = "#3dff7a";
     ctx.fillText(point.name, point.u + 12, point.v - 10);
   }
+  drawRod(ctx);
+}
+
+function drawRod(ctx) {
+  const visible = view.rod.filter((station) => station.origin.inFront);
+  if (visible.length === 0) return;
+  ctx.beginPath();
+  visible.forEach((station, index) => {
+    if (index === 0) ctx.moveTo(station.origin.u, station.origin.v);
+    else ctx.lineTo(station.origin.u, station.origin.v);
+  });
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  const colors = { x: "#ff5a5a", y: "#3dff7a", z: "#6ab7ff" };
+  for (const station of visible) {
+    for (const [name, tip] of Object.entries(station.axes)) {
+      if (!tip.inFront) continue;
+      ctx.beginPath();
+      ctx.moveTo(station.origin.u, station.origin.v);
+      ctx.lineTo(tip.u, tip.v);
+      ctx.strokeStyle = colors[name];
+      ctx.stroke();
+      ctx.fillStyle = colors[name];
+      ctx.fillText(name, tip.u + 4, tip.v - 4);
+    }
+  }
 }
 
 function showPixels() {
@@ -76,12 +107,40 @@ function showPixels() {
     .join("\n");
 }
 
+function currentScene() {
+  const width = view.width || 640;
+  const height = view.height || 480;
+  if (!calibrationState) return fakeScene(width, height);
+  return {
+    calibration: { ...calibrationState.calibration, width, height },
+    pose: calibrationState.pose,
+  };
+}
+
 function projectFrame(width, height) {
-  const scene = fakeScene(width, height);
   view.width = width;
   view.height = height;
-  view.projected = scene.points.map((point) => projectPoint(scene.calibration, scene.pose, point));
+  const scene = currentScene();
+  view.projected = scene.points
+    ? scene.points.map((point) => projectPoint(scene.calibration, scene.pose, point))
+    : fakeScene(width, height).points.map((point) =>
+        projectPoint(scene.calibration, scene.pose, point),
+      );
   showPixels();
+  if (rodSample) applyRod(rodSample);
+}
+
+function applyRod(sample) {
+  rodSample = sample;
+  const scene = currentScene();
+  view.rod = projectPoseField(scene.calibration, scene.pose, sample);
+  document.querySelector("#rod").textContent = formatRod(view.rod);
+  if (view.width > 0) paint(view.mode !== "camera");
+}
+
+function applyCalibration(input) {
+  calibrationState = loadCalibration(input, view.width || 640, view.height || 480);
+  if (view.width > 0) projectFrame(view.width, view.height);
 }
 
 function syncMotionToggle() {
@@ -331,6 +390,10 @@ function recordFor(ms) {
 }
 
 document.querySelector("#synthetic").addEventListener("click", useSynthetic);
+document.querySelector("#rod-demo").addEventListener("click", () => {
+  if (view.width === 0) useSynthetic();
+  applyRod(demoRod());
+});
 recordButton.addEventListener("click", () => {
   if (clip.phase === "recording") stopRecording();
   else startRecording();
@@ -360,6 +423,7 @@ renderClip();
 
 const query = new URLSearchParams(location.search);
 if (query.get("mode") === "synthetic") useSynthetic();
+if (query.get("rod") === "1") applyRod(demoRod());
 if (query.get("mode") === "camera") {
   try {
     await useCamera();

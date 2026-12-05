@@ -193,13 +193,43 @@ async function runRecord() {
   return { text, bytes, width, height };
 }
 
+async function runRod() {
+  const targetUrl = `http://127.0.0.1:${pagePort}/?mode=synthetic&rod=1`;
+  const created = await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(targetUrl)}`, {
+    method: "PUT",
+  });
+  const target = await created.json();
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+  const send = cdp(ws);
+  let text = "";
+  const started = Date.now();
+  while (Date.now() - started < 10000) {
+    const result = await send("Runtime.evaluate", {
+      expression: "document.querySelector('#rod').textContent",
+      returnByValue: true,
+    });
+    text = result.result.value || "";
+    if (text.includes("s 0 320.0 240.0")) break;
+    await delay(100);
+  }
+  ws.close();
+  await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`);
+  if (!text.includes("s 0 320.0 240.0")) throw new Error(`rod: ${text || "no rod"}`);
+  return { text };
+}
+
 try {
   await waitFor(`http://127.0.0.1:${pagePort}/`);
   await waitFor(`http://127.0.0.1:${debugPort}/json/version`);
   const synthetic = await runMode("synthetic");
   const camera = await runMode("camera");
   const record = await runRecord();
-  console.log(JSON.stringify({ synthetic, camera, record }));
+  const rod = await runRod();
+  console.log(JSON.stringify({ synthetic, camera, record, rod }));
 } finally {
   stop();
 }
