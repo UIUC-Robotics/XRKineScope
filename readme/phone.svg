@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 780" role="img">
+  <title>Phone page with an ID and the camera controls</title>
+  <rect width="390" height="780" rx="40" fill="#0c0d10"/>
+  <rect x="14" y="14" width="362" height="752" rx="32" fill="#000"/>
+  <rect x="14" y="90" width="362" height="560" fill="#17202b"/>
+  <rect x="48" y="340" width="294" height="16" rx="3" fill="#3c4a5a"/>
+  <rect x="92" y="390" width="180" height="12" rx="3" fill="#2c3948"/>
+  <circle cx="118" cy="318" r="16" fill="#7d8794"/>
+  <circle cx="196" cy="300" r="11" fill="#9aa3ae"/>
+  <circle cx="274" cy="322" r="14" fill="#6e7886"/>
+  <rect x="14" y="14" width="362" height="110" fill="#000" opacity="0.55"/>
+  <text x="32" y="78" fill="#f4f4f6" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16">ID</text>
+  <rect x="68" y="54" width="168" height="36" rx="6" fill="#17181d" stroke="#34363f"/>
+  <text x="80" y="78" fill="#f4f4f6" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16">lab-cam</text>
+  <rect x="14" y="640" width="362" height="126" fill="#000" opacity="0.72"/>
+  <rect x="28" y="688" width="104" height="40" rx="6" fill="#eceae4"/>
+  <text x="40" y="714" fill="#15161a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Take image</text>
+  <rect x="144" y="688" width="84" height="40" rx="6" fill="#eceae4"/>
+  <text x="162" y="714" fill="#15161a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Record</text>
+  <rect x="240" y="688" width="122" height="40" rx="6" fill="#eceae4"/>
+  <text x="256" y="714" fill="#15161a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Calibration</text>
+</svg>

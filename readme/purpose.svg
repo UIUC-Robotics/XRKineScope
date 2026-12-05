@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 460" role="img">
+  <title>Phone picture and measured motion meet as icons on one view</title>
+  <rect width="1080" height="460" rx="16" fill="#0c0d10"/>
+  <rect x="36" y="48" width="280" height="150" rx="12" fill="#121318" stroke="#2a2c33"/>
+  <text x="56" y="84" fill="#f4f4f6" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18">Phone camera</text>
+  <text x="56" y="118" fill="#c5c6cc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Picture of the experiment</text>
+  <text x="56" y="146" fill="#c5c6cc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Lens and camera pose</text>
+  <rect x="36" y="230" width="280" height="168" rx="12" fill="#121318" stroke="#2a2c33"/>
+  <text x="56" y="266" fill="#f4f4f6" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18">Measured motion</text>
+  <text x="56" y="300" fill="#c5c6cc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Motive markers</text>
+  <text x="56" y="328" fill="#c5c6cc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">VRPN rigid bodies</text>
+  <text x="56" y="356" fill="#c5c6cc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Points and rod stations</text>
+  <polygon points="340,250 400,220 400,280" fill="#eceae4"/>
+  <rect x="430" y="70" width="610" height="320" rx="12" fill="#121318" stroke="#2a2c33"/>
+  <text x="454" y="108" fill="#f4f4f6" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18">Icons on the phone picture</text>
+  <rect x="470" y="136" width="540" height="220" rx="8" fill="#17202b"/>
+  <rect x="510" y="250" width="360" height="12" rx="3" fill="#3c4a5a"/>
+  <circle cx="560" cy="230" r="12" fill="none" stroke="#f4f4f6" stroke-width="3"/>
+  <circle cx="700" cy="214" r="12" fill="none" stroke="#f4f4f6" stroke-width="3"/>
+  <circle cx="820" cy="238" r="12" fill="none" stroke="#f4f4f6" stroke-width="3"/>
+  <polyline points="530,300 640,276 760,292 900,260" fill="none" stroke="#eceae4" stroke-width="4"/>
+  <line x1="680" y1="250" x2="760" y2="250" stroke="#ff5a5a" stroke-width="4"/>
+  <line x1="680" y1="250" x2="680" y2="176" stroke="#3ddc84" stroke-width="4"/>
+  <line x1="680" y1="250" x2="724" y2="292" stroke="#6ab7ff" stroke-width="4"/>
+  <text x="454" y="424" fill="#c5c6cc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15">Axis, ring, and rod icons sit on the objects in view.</text>
+</svg>

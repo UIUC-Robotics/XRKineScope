@@ -1,10 +1,57 @@
 # XRKineScope
 
-The main page is the Vite app in `web/`. The calibration math lives in `core/`. `PRD.md` is the product specification.
+XRKineScope puts measured motion on a phone picture. You point a phone at an experiment in an OptiTrack volume. The desktop page draws axis icons, marker rings, and rod stations on that picture, using the saved lens and the camera pose. The phone keeps its own camera and saves the still or the clip there.
 
-You need Node.js and `openssl`. Drawing marker samples onto a clip also needs `ffmpeg`. Run the commands from the repository root.
+The figures are drawings of the pages.
+
+## What you see
+
+<img src="readme/phone.svg" alt="Phone page. An ID field sits on the camera. Take image, Record, and Calibration sit along the bottom." width="320">
+
+The phone page asks for an ID, then opens the camera. Take image, Record, and Calibration are the controls. The phone picture stays the raw camera.
+
+<img src="readme/desktop.svg" alt="Desktop page. Red, green, and blue axes, white marker rings, and a rod line sit on the phone picture. The side panel lists the camera, the layers, and the markers." width="720">
+
+The desktop page shows that picture once a phone is connected. Origin draws the world axes. Rigid bodies draws Motive marker sets and VRPN poses. Sent data draws points and rods that arrive on the ingest socket. Take image and Record ask the selected phone to capture.
+
+## What you can do
+
+You can do the following from the two pages.
+
+- Name each phone, then save stills and clips under `captures/<phone id>/`.
+- Solve the lens from a 9 by 6 checkerboard with 25 mm squares.
+- Pair clicked pixels with Motive markers and save that camera pose.
+- Turn Origin, Rigid bodies, and Sent data on or off.
+- Send poses, point clouds, and rod stations as JSON on a WebSocket.
+
+`PRD.md` is the product specification. `core/` holds calibration parameters, SE3, and nanosecond timestamps. The pages live in `web/`.
+
+## Tests
+
+GitHub Actions runs these commands on Ubuntu for every push and every pull request. The workflow file is `.github/workflows/ci.yml`.
+
+From the repository root:
+
+```
+npm test
+cargo test
+npm run test:integration
+npm run test:browser
+```
+
+`npm test` runs the web unit tests. `cargo test` runs the core tests. The integration test starts the dev server and checks the camera socket, the marker socket, and the ingest socket. The browser test opens the phone page and the desktop page in Chromium. The integration test and the browser test keep calibration files in a temporary directory.
+
+Install Chromium once before the browser test.
+
+```
+npx playwright install chromium
+```
+
+The browser test uses a fake camera. It does not need a phone, Motive, or a checkerboard.
 
 ## Open the main page
+
+You need Node.js and `openssl`. Drawing marker samples onto a clip also needs `ffmpeg`. Run the commands from the repository root.
 
 From the repository root, install dependencies and start both pages.
 
@@ -177,3 +224,9 @@ This module does not solve a checkerboard. It does not run the SE3 filter. Those
 ## Stop
 
 Press Control-C in the server terminal.
+
+## How the pieces fit
+
+<img src="readme/purpose.svg" alt="Two inputs, the phone camera and the measured motion, meet as axis, ring, and rod icons on the phone picture." width="720">
+
+The phone supplies the picture, the lens, and the camera pose. Motive and other programs supply positions. The desktop draws the icons in that picture so the measurements sit on the objects in view.
