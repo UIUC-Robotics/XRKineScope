@@ -6,15 +6,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fakeScene, projectPoint } from "./project.mjs";
 
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const pagePort = Number(process.env.SPIKE_PORT || 8731);
-const debugPort = Number(process.env.SPIKE_DEBUG_PORT || 9229);
+const pagePort = Number(process.env.CAMERA_CHECK_PORT || 8731);
+const debugPort = Number(process.env.CAMERA_CHECK_DEBUG_PORT || 9229);
 
 const server = spawn(process.execPath, ["server.mjs"], {
   cwd: import.meta.dirname,
-  env: { ...process.env, SPIKE_PORT: String(pagePort) },
+  env: { ...process.env, CAMERA_CHECK_PORT: String(pagePort) },
   stdio: ["ignore", "pipe", "pipe"],
 });
-const profile = await mkdtemp(join(tmpdir(), "xrk-spike-"));
+const profile = await mkdtemp(join(tmpdir(), "xrk-camera-check-"));
 const browser = spawn(
   chrome,
   [

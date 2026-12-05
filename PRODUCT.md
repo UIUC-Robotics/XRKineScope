@@ -71,7 +71,7 @@ The product and package name is **XRKineScope**. The repository folder is `XRSco
 
 ## Evidence on Hand
 
-The [camera check](README.md) exercises browser camera access, synthetic projection, motion input and PNG capture. The `core` module in `rust/core` holds calibration parameters, SE3, and nanosecond timestamps. Physical calibration, live Motive registration, UKF performance and sustained phone recording still need hardware validation. The [PRD](PRD.md) defines the release demonstration and detailed acceptance criteria.
+The [camera check](README.md) exercises browser camera access, synthetic projection, motion input and PNG capture. The `core` crate holds calibration parameters, SE3, and nanosecond timestamps. Physical calibration, live Motive registration, UKF performance and sustained phone recording still need hardware validation. The [PRD](PRD.md) defines the release demonstration and detailed acceptance criteria.
 
 ## Product Principles
 

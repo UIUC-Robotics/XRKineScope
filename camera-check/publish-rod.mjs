@@ -16,6 +16,6 @@ socket.addEventListener("open", () => {
 });
 
 socket.addEventListener("error", () => {
-  console.error(`cannot reach ${url}. Start spike/server.mjs first.`);
+  console.error(`cannot reach ${url}. Start camera-check/server.mjs first.`);
   process.exit(1);
 });

@@ -7,14 +7,14 @@ You need Node.js and `openssl`. Run the commands from the repository root.
 ## Start the server
 
 ```
-node spike/server.mjs
+node camera-check/server.mjs
 ```
 
 The process prints one `http` line and one `https` line. The `http` port is 8731. The `https` port is 8732.
 
-Set `SPIKE_PORT` or `SPIKE_TLS_PORT` before the command when those ports are taken.
+Set `CAMERA_CHECK_PORT` or `CAMERA_CHECK_TLS_PORT` before the command when those ports are taken.
 
-If the log says `spike https unavailable: openssl did not write a certificate`, the phone page will not work. Fix `openssl`, then start the server again.
+If the log says `camera-check https unavailable: openssl did not write a certificate`, the phone page will not work. Fix `openssl`, then start the server again.
 
 ## Open it on this Mac
 
@@ -44,7 +44,7 @@ Tap **Show motion** when you want a sample. Allow motion. The readout sits on to
 
 Acceleration is meters per second squared. Rotation is radians per second, in the browser order alpha, beta, gamma. A missing value stays `absent`. A Mac with no motion sensor stays on `Listening. No motion samples yet.`
 
-Tap **Save image**. The status line names the file. The server writes `spike/out/frame-<time>.png` and `spike/out/frame-<time>.json`. The JSON file holds the pixel coordinates.
+Tap **Save image**. The status line names the file. The server writes `camera-check/out/frame-<time>.png` and `camera-check/out/frame-<time>.json`. The JSON file holds the pixel coordinates.
 
 Tap **Synthetic frame** when no camera is available. That draws the same marks on a gray 640 by 480 image. Then tap **Save image**.
 
@@ -61,8 +61,8 @@ Use the video controls to play the clip. Tap **Download clip** to keep the file.
 Google Chrome must be installed.
 
 ```
-node --test spike/project.test.mjs spike/imu.test.mjs spike/clip.test.mjs spike/rod.test.mjs
-node spike/check.mjs
+node --test camera-check/project.test.mjs camera-check/imu.test.mjs camera-check/clip.test.mjs camera-check/rod.test.mjs
+node camera-check/check.mjs
 ```
 
 The second command opens a headless Chrome, saves both frames, checks the motion text, records about one second, and checks that a published rod moves on the frame. The clip stays in the browser. It does not read a physical phone.
@@ -72,7 +72,7 @@ The second command opens a headless Chrome, saves both frames, checks the motion
 Start the server. On the phone, open the printed `https` address and tap **Use camera**. On this Mac, publish a rod in the camera frame.
 
 ```
-node spike/publish-rod.mjs
+node camera-check/publish-rod.mjs
 ```
 
 The white line is the rod centerline. The short colored arms are the station axes, labeled x, y, and z. **Show rod** draws one fixed sample when you are not publishing.
@@ -83,7 +83,7 @@ Tap **Use camera**, then **Show origin**. Three arrows meet at world zero. Red i
 
 Until you load a calibration file, the page uses a demo pose. World zero sits 1 m in front of the lens, pitched so each arrow has length on the picture. The readout lists the origin and each arrow tip.
 
-Load `spike/origin-demo.json`, or your own file, and the arrows use that pose. If world zero is behind the camera, the status line says so and the arrows stay off the picture.
+Load `camera-check/origin-demo.json`, or your own file, and the arrows use that pose. If world zero is behind the camera, the status line says so and the arrows stay off the picture.
 
 The page listens on `/v1/ingest`. A message is a `pose_field`. `frame` `camera` means the positions are already in the camera frame, in meters. `frame` `mocap_world` uses the loaded pose.
 
@@ -95,14 +95,14 @@ To load a profile, choose a JSON file with `fx`, `fy`, `cx`, `cy`, optional `k1`
 
 This slice does not solve a checkerboard and it does not read Motive. OpenCV is not installed here, and the motion-capture machines are not part of this check. Use the focal length and the pose file to see whether an overlay sits on a real object. Anchor calibration and a checkerboard solve are still later.
 
-## Run the Rust math
+## Run core
 
-The `core` module lives in `rust/core`. It owns calibration parameters, SE3, and nanosecond timestamps. The phone page still draws the overlay.
+`core` owns calibration parameters, SE3, and nanosecond timestamps. The phone page still draws the overlay.
 
 From the repository root, run:
 
 ```
-cargo test --manifest-path rust/Cargo.toml
+cargo test
 ```
 
 The tests check the same pixels as the camera check. `e2e` loads a profile, takes the pose at one frame time, and checks that pixel. `behavior` checks the error a caller branches on, and that a sign-flipped quaternion takes the short rotation. A query outside the pose span returns nothing.
