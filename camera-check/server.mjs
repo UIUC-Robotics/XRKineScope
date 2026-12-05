@@ -8,8 +8,8 @@ import { tmpdir, networkInterfaces } from "node:os";
 import { extname, join } from "node:path";
 
 const root = import.meta.dirname;
-const port = Number(process.env.CAMERA_CHECK_PORT || 8731);
-const tlsPort = Number(process.env.CAMERA_CHECK_TLS_PORT || 8732);
+const port = Number(process.env.XRK_PORT || 8731);
+const tlsPort = Number(process.env.XRK_TLS_PORT || 8732);
 const types = {
   ".html": "text/html; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
@@ -90,13 +90,14 @@ const server = createHttp(async (req, res) => {
 
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const fileName = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-    if (fileName.includes("..")) {
+    const type = types[extname(fileName)];
+    if (!type || fileName.includes("..") || fileName.split("/").some((part) => part.startsWith("."))) {
       res.writeHead(404);
       res.end();
       return;
     }
     const file = await readFile(join(root, fileName));
-    res.writeHead(200, { "content-type": types[extname(fileName)] || "application/octet-stream" });
+    res.writeHead(200, { "content-type": type });
     res.end(file);
   } catch (error) {
     res.writeHead(error.code === "ENOENT" ? 404 : 500);
@@ -170,7 +171,7 @@ function attachIngest(socketServer) {
 attachIngest(server);
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`camera-check http://127.0.0.1:${port}`);
+  console.log(`xrkinescope http://127.0.0.1:${port}`);
 });
 
 const addresses = lanAddresses();
@@ -179,12 +180,12 @@ if (certificate) {
   const tls = createHttps(certificate, (req, res) => server.emit("request", req, res));
   attachIngest(tls);
   tls.on("error", (error) => {
-    console.log(`camera-check https unavailable: ${error.message}`);
+    console.log(`xrkinescope https unavailable: ${error.message}`);
   });
   tls.listen(tlsPort, "0.0.0.0", () => {
     const hosts = addresses.length > 0 ? addresses : ["127.0.0.1"];
-    for (const host of hosts) console.log(`camera-check https://${host}:${tlsPort}`);
+    for (const host of hosts) console.log(`xrkinescope https://${host}:${tlsPort}`);
   });
 } else {
-  console.log("camera-check https unavailable: openssl did not write a certificate");
+  console.log("xrkinescope https unavailable: openssl did not write a certificate");
 }

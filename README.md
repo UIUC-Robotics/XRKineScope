@@ -1,6 +1,6 @@
-# Use the camera check
+# XRKineScope
 
-This is the camera check for XRKineScope. You open a camera, see three fake calibrated points, read motion samples, and save a PNG. `PRD.md` is the product specification.
+The phone page lives in `camera-check/`. The calibration math lives in `core/`. Open the page, use a camera, see three calibrated points, read motion samples, and save a PNG. `PRD.md` is the product specification.
 
 You need Node.js and `openssl`. Run the commands from the repository root.
 
@@ -12,9 +12,9 @@ node camera-check/server.mjs
 
 The process prints one `http` line and one `https` line. The `http` port is 8731. The `https` port is 8732.
 
-Set `CAMERA_CHECK_PORT` or `CAMERA_CHECK_TLS_PORT` before the command when those ports are taken.
+Set `XRK_PORT` or `XRK_TLS_PORT` before the command when those ports are taken.
 
-If the log says `camera-check https unavailable: openssl did not write a certificate`, the phone page will not work. Fix `openssl`, then start the server again.
+If the log says `xrkinescope https unavailable: openssl did not write a certificate`, the phone page will not work. Fix `openssl`, then start the server again.
 
 ## Open it on this Mac
 
@@ -105,7 +105,7 @@ From the repository root, run:
 cargo test
 ```
 
-The tests check the same pixels as the camera check. `e2e` loads a profile, takes the pose at one frame time, and checks that pixel. `behavior` checks the error a caller branches on, and that a sign-flipped quaternion takes the short rotation. A query outside the pose span returns nothing.
+The tests check the same pixels as the camera page. `e2e` loads a profile, takes the pose at one frame time, and checks that pixel. `behavior` checks the error a caller branches on, and that a sign-flipped quaternion takes the short rotation. A query outside the pose span returns nothing.
 
 This module does not solve a checkerboard. It does not run the SE3 filter. Those steps call `core` later.
 

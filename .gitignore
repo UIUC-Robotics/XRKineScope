@@ -224,7 +224,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Generated camera-check frames
+# Saved frames
 camera-check/out/
 
 # Unattended run trail
