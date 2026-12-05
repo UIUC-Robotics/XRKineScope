@@ -8,7 +8,11 @@ const status = document.querySelector("#status");
 const pixels = document.querySelector("#pixels");
 const imu = document.querySelector("#imu");
 
+const motionButton = document.querySelector("#motion");
+const motionPanel = document.querySelector("#motion-panel");
+
 const motion = {
+  visible: false,
   listening: false,
   permission: "unknown",
   error: "",
@@ -61,13 +65,19 @@ function projectFrame(width, height) {
   showPixels();
 }
 
+function syncMotionToggle() {
+  motionButton.textContent = motion.visible ? "Hide motion" : "Show motion";
+  motionButton.setAttribute("aria-pressed", motion.visible ? "true" : "false");
+  motionPanel.hidden = !motion.visible;
+}
+
 function renderMotion() {
   if (motion.permission === "denied") {
     imu.textContent = motion.error ? `Motion permission failed: ${motion.error}` : "Motion permission denied.";
     return;
   }
   if (!motion.listening) {
-    imu.textContent = "Tap Read motion.";
+    imu.textContent = "";
     return;
   }
   if (!motion.sample) {
@@ -169,12 +179,14 @@ async function saveImage(name) {
 }
 
 document.querySelector("#synthetic").addEventListener("click", useSynthetic);
-document.querySelector("#motion").addEventListener("click", () => {
-  void enableMotion();
+motionButton.addEventListener("click", () => {
+  motion.visible = !motion.visible;
+  syncMotionToggle();
+  if (motion.visible) void enableMotion();
+  renderMotion();
 });
 document.querySelector("#camera").addEventListener("click", async () => {
   try {
-    await enableMotion();
     await useCamera();
   } catch (error) {
     status.textContent = `Camera failed: ${error.message}`;

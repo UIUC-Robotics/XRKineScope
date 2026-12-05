@@ -14,6 +14,19 @@
       button {
         margin: 0 8px 16px 0;
       }
+      #motion-panel {
+        position: absolute;
+        z-index: 2;
+        top: 0;
+        left: 0;
+        right: 0;
+        padding: 16px;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+      }
+      #motion-panel p {
+        margin: 8px 0 0;
+      }
       #stage {
         position: relative;
         width: min(100%, 960px);
@@ -27,6 +40,7 @@
       }
       canvas {
         position: absolute;
+        z-index: 1;
         inset: 0;
         width: 100%;
         height: 100%;
@@ -44,33 +58,24 @@
       }
       #imu {
         margin: 0;
-        padding: 12px;
-      }
-      #stage.camera #imu,
-      #stage.synthetic #imu {
-        position: absolute;
-        z-index: 2;
-        left: 12px;
-        right: 12px;
-        bottom: 12px;
-        background: rgba(0, 0, 0, 0.6);
-        color: #fff;
       }
     </style>
   </head>
   <body>
     <h1>Camera check</h1>
     <p>The browser captures the frame. This server only stores the PNG.</p>
-    <p>Acceleration is meters per second squared. Rotation is radians per second, in the browser order alpha, beta, gamma.</p>
     <button id="camera" type="button">Use camera</button>
-    <button id="motion" type="button">Read motion</button>
+    <button id="motion" type="button" aria-pressed="false">Show motion</button>
     <button id="synthetic" type="button">Synthetic frame</button>
     <button id="save" type="button">Save image</button>
     <p id="status">Idle.</p>
     <div id="stage">
+      <div id="motion-panel" hidden>
+        <pre id="imu"></pre>
+        <p>Acceleration is meters per second squared. Rotation is radians per second, in the browser order alpha, beta, gamma.</p>
+      </div>
       <video id="video" playsinline autoplay muted></video>
       <canvas id="overlay"></canvas>
-      <pre id="imu">Tap Read motion.</pre>
     </div>
     <p id="pixels"></p>
     <script type="module" src="./app.mjs"></script>

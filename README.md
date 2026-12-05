@@ -30,7 +30,7 @@ If the page does not load, the network is blocking the phone from reaching the M
 
 ## Capture and save
 
-Tap **Use camera** and allow the camera. The page asks for motion in the same tap.
+Tap **Use camera** and allow the camera.
 
 You should see three marks on the picture.
 
@@ -40,7 +40,7 @@ You should see three marks on the picture.
 
 `back` is behind the camera. The page lists it and does not draw it. The calibration uses the image width for both focal lengths, puts the principal point at the center, and uses no distortion.
 
-Tap **Read motion** when you want motion without starting the camera. Allow motion. The sample sits on the picture.
+Tap **Show motion** when you want a sample. Allow motion. The readout sits on top of the picture. Tap **Hide motion** to hide the readout. The page keeps listening. The next **Show motion** shows the latest sample.
 
 Acceleration is meters per second squared. Rotation is radians per second, in the browser order alpha, beta, gamma. A missing value stays `absent`. A Mac with no motion sensor stays on `Listening. No motion samples yet.`
 
