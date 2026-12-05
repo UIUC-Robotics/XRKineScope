@@ -166,7 +166,7 @@ test("a connected phone shows on the desktop and takes the shutter from there", 
   await phone.setViewportSize({ width: 390, height: 844 });
   await openPhone(phone, "lab-cam");
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "lab-cam" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Cameras" })).toHaveValue("lab-cam");
   await expect(page.getByText("No camera connected.")).toHaveCount(0);
   await expect(page.getByLabel("Phone picture")).toBeVisible();
   await expect(page.getByText("Markers in millimeters")).toHaveCount(0);

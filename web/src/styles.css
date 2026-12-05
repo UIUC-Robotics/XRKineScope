@@ -76,14 +76,16 @@ body,
 }
 
 .name input,
-.name select {
+.name select,
+.aside select {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
 }
 
 .name input:focus-visible,
-.name select:focus-visible {
+.name select:focus-visible,
+.aside select:focus-visible {
   outline: 2px solid #eceae4;
   outline-offset: 1px;
 }
@@ -97,7 +99,8 @@ body,
   white-space: pre;
 }
 
-.name select {
+.name select,
+.aside select {
   padding: 8px;
   border: 1px solid #34363f;
   border-radius: 6px;

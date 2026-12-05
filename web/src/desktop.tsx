@@ -611,21 +611,21 @@ function DesktopApp() {
         </button>
         <a href="/vr.html">VR arena</a>
         <p className="count">Cameras</p>
-        {links.length === 0 ? <p className="status">No camera connected.</p> : null}
-        <ul className="markers">
-          {links.map((link) => (
-            <li key={link.id}>
-              <button
-                type="button"
-                className={link.id === selected ? "marker on" : "marker"}
-                aria-pressed={link.id === selected}
-                onClick={() => setSelected(link.id)}
-              >
-                <span>{cameraLabel(link.id, saved)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {links.length === 0 ? (
+          <p className="status">No camera connected.</p>
+        ) : (
+          <select
+            aria-label="Cameras"
+            value={links.some((link) => link.id === selected) ? (selected ?? "") : links[0].id}
+            onChange={(event) => setSelected(event.target.value)}
+          >
+            {links.map((link) => (
+              <option key={link.id} value={link.id}>
+                {cameraLabel(link.id, saved)}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="actions">
           <button type="button" onClick={spaceSync} disabled={bitmap === null}>
             Space sync
