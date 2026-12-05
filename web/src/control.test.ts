@@ -2,14 +2,21 @@ import { expect, it } from "vitest";
 import { textRoute } from "./control";
 
 it("forwards a desktop capture command to the phone", () => {
-  expect(textRoute(null, JSON.stringify({ role: "desktop" }))).toEqual({ kind: "join", role: "desktop" });
+  expect(textRoute(null, JSON.stringify({ role: "desktop" }))).toEqual({ kind: "join", role: "desktop", camera: null });
+  expect(textRoute(null, JSON.stringify({ role: "phone", camera: "phone-a" }))).toEqual({
+    kind: "join",
+    role: "phone",
+    camera: "phone-a",
+  });
   expect(textRoute("desktop", JSON.stringify({ command: "photo" }))).toEqual({
     kind: "command",
     command: "photo",
+    camera: null,
   });
-  expect(textRoute("desktop", JSON.stringify({ command: "record" }))).toEqual({
+  expect(textRoute("desktop", JSON.stringify({ command: "record", camera: "phone-a" }))).toEqual({
     kind: "command",
     command: "record",
+    camera: "phone-a",
   });
   expect(textRoute(null, JSON.stringify({ command: "photo" }))).toEqual({ kind: "drop" });
   expect(textRoute("phone", JSON.stringify({ command: "record" }))).toEqual({ kind: "drop" });

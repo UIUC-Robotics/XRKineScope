@@ -1,24 +1,29 @@
+import { parseCameraId } from "./cameras";
+
 export type CaptureCommand = "photo" | "record";
+
+export type CameraLink = { readonly id: string; readonly recording: boolean };
 
 export type CaptureNote = {
   status?: string;
   recording?: boolean;
   date?: number;
   takeId?: string;
+  camera?: string;
 };
 
 export type TextRoute =
-  | { kind: "join"; role: "phone" | "desktop" }
-  | { kind: "command"; command: CaptureCommand }
+  | { kind: "join"; role: "phone" | "desktop"; camera: string | null }
+  | { kind: "command"; command: CaptureCommand; camera: string | null }
   | { kind: "note"; note: CaptureNote }
   | { kind: "drop" };
 
 export function textRoute(role: "phone" | "desktop" | null, text: string): TextRoute {
   const joined = parseRole(text);
-  if (joined) return { kind: "join", role: joined };
+  if (joined) return { kind: "join", role: joined.role, camera: joined.camera };
   if (role === "desktop") {
     const command = parseCommand(text);
-    if (command) return { kind: "command", command };
+    if (command) return { kind: "command", command: command.command, camera: command.camera };
   }
   if (role === "phone") {
     const note = parseNote(text);
@@ -27,11 +32,29 @@ export function textRoute(role: "phone" | "desktop" | null, text: string): TextR
   return { kind: "drop" };
 }
 
-export function parseCommand(text: string): CaptureCommand | null {
+export function parseCommand(text: string): { command: CaptureCommand; camera: string | null } | null {
   const value = readObject(text);
   if (!value) return null;
-  if (value.command === "photo" || value.command === "record") return value.command;
-  return null;
+  if (value.command !== "photo" && value.command !== "record") return null;
+  if (value.camera === undefined) return { command: value.command, camera: null };
+  const camera = parseCameraId(value.camera);
+  if (!camera) return null;
+  return { command: value.command, camera };
+}
+
+export function parseCameraLinks(text: string): readonly CameraLink[] | null {
+  const value = readObject(text);
+  if (!value || !Array.isArray(value.cameras)) return null;
+  const links: CameraLink[] = [];
+  const seen = new Set<string>();
+  for (const item of value.cameras) {
+    if (!isRecord(item)) return null;
+    const id = parseCameraId(item.id);
+    if (!id || seen.has(id) || typeof item.recording !== "boolean") return null;
+    seen.add(id);
+    links.push({ id, recording: item.recording });
+  }
+  return links;
 }
 
 export function parseNote(text: string): CaptureNote | null {
@@ -42,15 +65,24 @@ export function parseNote(text: string): CaptureNote | null {
   if (typeof value.recording === "boolean") note.recording = value.recording;
   if (typeof value.date === "number" && Number.isFinite(value.date)) note.date = value.date;
   if (typeof value.takeId === "string" && value.takeId.length > 0 && value.takeId.length < 80) note.takeId = value.takeId;
+  if (value.camera !== undefined) {
+    const camera = parseCameraId(value.camera);
+    if (!camera) return null;
+    note.camera = camera;
+  }
   if (note.status === undefined && note.recording === undefined) return null;
   return note;
 }
 
-function parseRole(text: string): "phone" | "desktop" | null {
+function parseRole(text: string): { role: "phone" | "desktop"; camera: string | null } | null {
   const value = readObject(text);
   if (!value) return null;
-  if (value.role === "phone" || value.role === "desktop") return value.role;
-  return null;
+  if (value.role === "desktop") return { role: "desktop", camera: null };
+  if (value.role !== "phone") return null;
+  if (value.camera === undefined) return { role: "phone", camera: null };
+  const camera = parseCameraId(value.camera);
+  if (!camera) return null;
+  return { role: "phone", camera };
 }
 
 function readObject(text: string): Record<string, unknown> | null {
@@ -60,6 +92,10 @@ function readObject(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) return null;
+  return value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

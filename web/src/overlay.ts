@@ -1,4 +1,5 @@
 import { projectDistorted, type Lens, type Marker, type Pixel, type Rigid } from "./anchors";
+import { parseCameraId } from "./cameras";
 import type { CalibrationCache } from "./session";
 
 export type FrameStamp = { readonly mediaTime: number; readonly date: number };
@@ -13,9 +14,10 @@ export type TakeRequest = {
   readonly height: number;
   readonly frameRate: number | null;
   readonly frames: readonly FrameStamp[];
+  readonly camera: string | null;
 };
 
-const FILE_NAME = /^clip-\d+\.(mp4|webm|mov|ogv)$/;
+const FILE_NAME = /^(?:[A-Za-z0-9_-]{1,64}\/)?clip-\d+\.(mp4|webm|mov|ogv)$/;
 const TAKE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function lensOnFrame(cache: CalibrationCache, width: number, height: number): Lens | null {
@@ -115,6 +117,17 @@ export function parseTake(value: unknown): TakeRequest | null {
     if (typeof value.frameRate !== "number" || !(value.frameRate > 0) || !Number.isFinite(value.frameRate)) return null;
     frameRate = value.frameRate;
   }
+  let camera: string | null = null;
+  if (value.camera !== undefined && value.camera !== null) {
+    camera = parseCameraId(value.camera);
+    if (!camera) return null;
+  }
+  const slash = value.file.indexOf("/");
+  const folder = slash === -1 ? null : value.file.slice(0, slash);
+  if (folder) {
+    if (camera && camera !== folder) return null;
+    camera = folder;
+  }
   if (!Array.isArray(value.frames) || value.frames.length > 200_000) return null;
   const frames: FrameStamp[] = [];
   for (const frame of value.frames) {
@@ -130,6 +143,7 @@ export function parseTake(value: unknown): TakeRequest | null {
     height,
     frameRate,
     frames,
+    camera,
   };
 }
 

@@ -58,6 +58,17 @@ it("picks the marker sample closest to a frame", () => {
 
 it("rejects a take whose file name leaves the captures folder", () => {
   expect(parseTake({ file: "../clip-1.mp4", takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f", startedDate: 1, width: 16, height: 16, frameRate: null, frames: [] })).toBeNull();
+  expect(parseTake({ file: "phone-a/../clip-1.mp4", takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f", startedDate: 1, width: 16, height: 16, frameRate: null, frames: [] })).toBeNull();
+  const filed = parseTake({
+    file: "phone-a/clip-1.mp4",
+    takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f",
+    startedDate: 1,
+    width: 16,
+    height: 16,
+    frameRate: null,
+    frames: [],
+  });
+  expect(filed?.camera).toBe("phone-a");
   const take = parseTake({
     file: "clip-1.mp4",
     takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f",

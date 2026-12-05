@@ -48,6 +48,7 @@ export type Extrinsic = {
   readonly width: number;
   readonly height: number;
   readonly savedAt: string;
+  readonly body: string | null;
 };
 
 export type ExtrinsicFile = {
@@ -57,6 +58,7 @@ export type ExtrinsicFile = {
   readonly width: number;
   readonly height: number;
   readonly savedAt: string;
+  readonly body?: string;
 };
 
 export type LensCache = {
@@ -230,6 +232,26 @@ export function scaledLens(cache: LensCache, frameWidth: number, frameHeight: nu
   };
 }
 
+export function rigidBodyName(id: string): string | null {
+  const split = id.indexOf(":");
+  if (split <= 0) return null;
+  const name = id.slice(0, split);
+  if (name === "unlabeled") return null;
+  return name;
+}
+
+export function rigidBodyNames(markers: readonly { readonly id: string }[]): readonly string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const marker of markers) {
+    const name = rigidBodyName(marker.id);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
 export function parseCloud(value: unknown): readonly Marker[] | null {
   if (!isRecord(value) || value.kind !== "markers" || !Array.isArray(value.points)) return null;
   const markers: Marker[] = [];
@@ -258,6 +280,8 @@ export function parseExtrinsic(value: unknown): Extrinsic | null {
   const height = positiveInt(value.height);
   if (qx === null || qy === null || qz === null || qw === null || !translation || rms === null || rms < 0) return null;
   if (width === null || height === null || typeof value.savedAt !== "string") return null;
+  const body = bodyName(value.body);
+  if (body === undefined) return null;
   const norm = Math.hypot(qx, qy, qz, qw);
   if (norm === 0) return null;
   return {
@@ -269,13 +293,29 @@ export function parseExtrinsic(value: unknown): Extrinsic | null {
     width,
     height,
     savedAt: value.savedAt,
+    body,
   };
 }
 
-export function serializeExtrinsic(pose: Rigid, rms: number, width: number, height: number, savedAt: string): ExtrinsicFile {
+export function serializeExtrinsic(
+  pose: Rigid,
+  rms: number,
+  width: number,
+  height: number,
+  savedAt: string,
+  body: string | null,
+): ExtrinsicFile {
   const rotation: ExtrinsicFile["rotation"] = [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w];
   const translation_m: ExtrinsicFile["translation_m"] = [pose.translation[0], pose.translation[1], pose.translation[2]];
-  return { rotation, translation_m, rms, width, height, savedAt };
+  const file: ExtrinsicFile = { rotation, translation_m, rms, width, height, savedAt };
+  if (body) return { ...file, body };
+  return file;
+}
+
+function bodyName(value: unknown): string | null | undefined {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || value.length === 0 || value.length > 128) return undefined;
+  return value;
 }
 
 function onSnap(phase: Phase, pixel: Pixel): Phase {

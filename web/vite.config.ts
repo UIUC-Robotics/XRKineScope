@@ -23,6 +23,8 @@ export default defineConfig({
         "**/calibration-cache.json.tmp",
         "**/extrinsic.json",
         "**/extrinsic.json.tmp",
+        "**/cameras.json",
+        "**/cameras.json.tmp",
         "**/captures/**",
       ],
     },

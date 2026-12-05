@@ -11,6 +11,16 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { Plugin } from "vite";
 import { parseCloud, parseExtrinsic, serializeExtrinsic, type ExtrinsicFile } from "./src/anchors";
+import {
+  bodyTaken,
+  cameraSummaries,
+  packFrame,
+  parseCameraId,
+  parseCameraStore,
+  replaceCamera,
+  serializeCameraStore,
+  type StoredCamera,
+} from "./src/cameras";
 import { markersFromNatNet } from "./src/natnet";
 import { burnDots } from "./src/burn";
 import { textRoute } from "./src/control";
@@ -24,6 +34,8 @@ const cachePath = join(webRoot, "calibration-cache.json");
 const cacheTmpPath = join(webRoot, "calibration-cache.json.tmp");
 const extrinsicPath = join(webRoot, "extrinsic.json");
 const extrinsicTmpPath = join(webRoot, "extrinsic.json.tmp");
+const camerasPath = join(webRoot, "cameras.json");
+const camerasTmpPath = join(webRoot, "cameras.json.tmp");
 const capturesDir = join(repoRoot, "captures");
 
 export function httpPort(): number {
@@ -40,14 +52,18 @@ type TakeLog = {
   markers: TimedMarkers[];
 };
 
-type Relay = {
-  latest: Buffer | null;
+type PhoneLink = {
+  camera: string;
   recording: boolean;
+  takeId: string | null;
+};
+
+type Relay = {
+  frames: Map<string, Buffer>;
   desktops: Set<WebSocket>;
-  phones: Set<WebSocket>;
+  phones: Map<WebSocket, PhoneLink>;
   markerText: string | null;
   markerDesktops: Set<WebSocket>;
-  activeTakeId: string | null;
   takes: Map<string, TakeLog>;
 };
 
@@ -148,28 +164,40 @@ async function route(
     sendJson(res, 200, { httpsPort: ctx.tlsPort, addresses: ctx.hosts });
     return;
   }
+  if (path === "/api/cameras" && req.method === "GET") {
+    const cameras = await withCameras(async (stored) => ({ cameras: null, result: cameraSummaries(stored) }));
+    sendJson(res, 200, { cameras });
+    return;
+  }
+  const camera = cameraParam(req.url);
+  if (camera === false) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
   if (path === "/api/calibration" && req.method === "GET") {
-    sendJson(res, 200, { cache: await readCalibration() });
+    const cache = camera ? await calibrationFor(camera) : await readCalibration();
+    sendJson(res, 200, { cache });
     return;
   }
   if (path === "/api/calibration" && req.method === "PUT") {
-    await putCalibration(req, res);
+    await putCalibration(req, res, camera);
     return;
   }
   if (path === "/api/extrinsic" && req.method === "GET") {
-    sendJson(res, 200, { extrinsic: await readExtrinsic() });
+    const extrinsic = camera ? await extrinsicFor(camera) : await readExtrinsic();
+    sendJson(res, 200, { extrinsic });
     return;
   }
   if (path === "/api/extrinsic" && req.method === "PUT") {
-    await putExtrinsic(req, res);
+    await putExtrinsic(req, res, camera);
     return;
   }
   if (path === "/api/photos" && req.method === "POST") {
-    await writeCapture(req, res, "photo");
+    await writeCapture(req, res, "photo", camera);
     return;
   }
   if (path === "/api/clips" && req.method === "POST") {
-    await writeCapture(req, res, "clip");
+    await writeCapture(req, res, "clip", camera);
     return;
   }
   if (path === "/api/takes" && req.method === "POST") {
@@ -196,7 +224,7 @@ async function readCalibration(): Promise<CalibrationCache | null> {
   return parseCalibrationCache(value);
 }
 
-async function putCalibration(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function putCalibration(req: IncomingMessage, res: ServerResponse, camera: string | null): Promise<void> {
   const body = await readBody(req);
   let value: unknown;
   try {
@@ -210,24 +238,45 @@ async function putCalibration(req: IncomingMessage, res: ServerResponse): Promis
     sendJson(res, 400, { error: "bad calibration" });
     return;
   }
-  await writeFile(cacheTmpPath, `${JSON.stringify(cache, null, 2)}\n`);
-  await rename(cacheTmpPath, cachePath);
+  if (!camera) {
+    await writeFile(cacheTmpPath, `${JSON.stringify(cache, null, 2)}\n`);
+    await rename(cacheTmpPath, cachePath);
+    sendJson(res, 200, { cache });
+    return;
+  }
+  await withCameras(async (stored) => {
+    const prev = stored.find((item) => item.id === camera);
+    return {
+      cameras: replaceCamera(stored, { id: camera, cache, extrinsic: prev?.extrinsic ?? null }),
+      result: null,
+    };
+  });
   sendJson(res, 200, { cache });
 }
 
-async function writeCapture(req: IncomingMessage, res: ServerResponse, kind: "photo" | "clip"): Promise<void> {
+async function writeCapture(
+  req: IncomingMessage,
+  res: ServerResponse,
+  kind: "photo" | "clip",
+  camera: string | null,
+): Promise<void> {
   const body = await readBody(req);
+  if (!camera) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
   if (body.length === 0) {
     sendJson(res, 400, { error: "empty body" });
     return;
   }
-  await mkdir(capturesDir, { recursive: true });
+  const dir = join(capturesDir, camera);
+  await mkdir(dir, { recursive: true });
   const name =
     kind === "photo"
       ? `photo-${Date.now()}.jpg`
       : `clip-${Date.now()}.${clipExtension(headerValue(req.headers["content-type"]))}`;
-  await writeFile(join(capturesDir, name), body);
-  sendJson(res, 200, { file: name });
+  await writeFile(join(dir, name), body);
+  sendJson(res, 200, { file: `${camera}/${name}` });
 }
 
 async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay): Promise<void> {
@@ -246,7 +295,9 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
   }
   const log = relay.takes.get(take.takeId) ?? null;
   if (log) relay.takes.delete(take.takeId);
-  if (relay.activeTakeId === take.takeId) relay.activeTakeId = null;
+  for (const link of relay.phones.values()) {
+    if (link.takeId === take.takeId) link.takeId = null;
+  }
   const cameraPath = join(capturesDir, take.file);
   const phoneDate = log?.phoneDate ?? take.startedDate;
   const serverDate = log?.serverDate ?? take.startedDate;
@@ -261,8 +312,8 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
     markers,
   };
   await writeFile(jsonPathFor(cameraPath), `${JSON.stringify(sidecar)}\n`);
-  const cache = await readCalibration();
-  const extrinsic = await readExtrinsic();
+  const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
+  const extrinsic = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
   const pose = extrinsic ? parseExtrinsic(extrinsic) : null;
   if (!cache || !pose || markers.length === 0) {
     sendJson(res, 200, { file: take.file, data: null });
@@ -305,10 +356,10 @@ async function readExtrinsic(): Promise<ExtrinsicFile | null> {
   }
   const parsed = parseExtrinsic(value);
   if (!parsed) return null;
-  return serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt);
+  return serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt, parsed.body);
 }
 
-async function putExtrinsic(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: string | null): Promise<void> {
   const body = await readBody(req);
   let value: unknown;
   try {
@@ -322,24 +373,109 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse): Promise<
     sendJson(res, 400, { error: "bad extrinsic" });
     return;
   }
-  const saved = serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt);
-  await writeFile(extrinsicTmpPath, `${JSON.stringify(saved, null, 2)}\n`);
-  await rename(extrinsicTmpPath, extrinsicPath);
+  const saved = serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt, parsed.body);
+  if (!camera) {
+    await writeFile(extrinsicTmpPath, `${JSON.stringify(saved, null, 2)}\n`);
+    await rename(extrinsicTmpPath, extrinsicPath);
+    sendJson(res, 200, saved);
+    return;
+  }
+  const taken = await withCameras(async (stored) => {
+    if (bodyTaken(stored, camera, saved.body ?? null)) return { cameras: null, result: true };
+    const prev = stored.find((item) => item.id === camera);
+    return {
+      cameras: replaceCamera(stored, { id: camera, cache: prev?.cache ?? null, extrinsic: saved }),
+      result: false,
+    };
+  });
+  if (taken) {
+    sendJson(res, 409, { error: "That rigid body is already on another camera." });
+    return;
+  }
   sendJson(res, 200, saved);
+}
+
+let storeTail: Promise<void> = Promise.resolve();
+
+function withCameras<T>(
+  job: (cameras: readonly StoredCamera[]) => Promise<{ cameras: readonly StoredCamera[] | null; result: T }>,
+): Promise<T> {
+  const run = storeTail.then(async () => {
+    const cameras = await readCameraFile();
+    const out = await job(cameras);
+    if (out.cameras) await writeCameraFile(out.cameras);
+    return out.result;
+  });
+  storeTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function readCameraFile(): Promise<StoredCamera[]> {
+  let text: string;
+  try {
+    text = await readFile(camerasPath, "utf8");
+  } catch (error) {
+    if (isEnoent(error)) return [];
+    throw error;
+  }
+  const parsed = parseCameraStore(parseJsonText(text));
+  if (!parsed) throw new Error("bad cameras");
+  return parsed;
+}
+
+async function writeCameraFile(cameras: readonly StoredCamera[]): Promise<void> {
+  await writeFile(camerasTmpPath, `${JSON.stringify(serializeCameraStore(cameras), null, 2)}\n`);
+  await rename(camerasTmpPath, camerasPath);
+}
+
+async function calibrationFor(id: string): Promise<ReturnType<typeof parseCalibrationCache>> {
+  return withCameras(async (stored) => {
+    const found = stored.find((item) => item.id === id);
+    if (found) return { cameras: null, result: found.cache };
+    if (stored.some((item) => item.cache)) return { cameras: null, result: null };
+    const legacy = await readCalibration();
+    if (!legacy) return { cameras: null, result: null };
+    const pose = await readExtrinsic();
+    return { cameras: replaceCamera(stored, { id, cache: legacy, extrinsic: pose }), result: legacy };
+  });
+}
+
+async function extrinsicFor(id: string): Promise<ExtrinsicFile | null> {
+  return withCameras(async (stored) => {
+    const found = stored.find((item) => item.id === id);
+    if (found) return { cameras: null, result: found.extrinsic };
+    if (stored.some((item) => item.extrinsic)) return { cameras: null, result: null };
+    const pose = await readExtrinsic();
+    if (!pose) return { cameras: null, result: null };
+    const legacy = await readCalibration();
+    return { cameras: replaceCamera(stored, { id, cache: legacy, extrinsic: pose }), result: pose };
+  });
+}
+
+function cameraParam(url: string | undefined): string | null | false {
+  const raw = url ?? "";
+  const queryAt = raw.indexOf("?");
+  if (queryAt === -1) return null;
+  const params = new URLSearchParams(raw.slice(queryAt + 1));
+  if (!params.has("camera")) return null;
+  return parseCameraId(params.get("camera")) ?? false;
 }
 
 function createRelay(): Relay {
   return {
-    latest: null,
-    recording: false,
+    frames: new Map(),
     desktops: new Set(),
-    phones: new Set(),
+    phones: new Map(),
     markerText: null,
     markerDesktops: new Set(),
-    activeTakeId: null,
     takes: new Map(),
   };
 }
+
+let looseCamera = 0;
 
 function accept(relay: Relay, socket: WebSocket) {
   let role: "phone" | "desktop" | null = null;
@@ -350,18 +486,22 @@ function accept(relay: Relay, socket: WebSocket) {
         role = route.role;
         if (route.role === "desktop") {
           relay.desktops.add(socket);
-          if (socket.readyState !== WebSocket.OPEN) return;
-          socket.send(JSON.stringify({ recording: relay.recording }));
-          if (relay.latest) socket.send(relay.latest);
+          sendRoster(relay);
+          for (const [camera, jpeg] of relay.frames) {
+            if (socket.readyState !== WebSocket.OPEN) return;
+            socket.send(packFrame(camera, jpeg));
+          }
         } else {
-          relay.phones.add(socket);
+          looseCamera += 1;
+          bindPhone(relay, socket, route.camera ?? `phone-${looseCamera}`);
         }
         return;
       }
       if (route.kind === "command") {
         const outbound = JSON.stringify({ command: route.command });
         let sent = false;
-        for (const phone of relay.phones) {
+        for (const [phone, link] of relay.phones) {
+          if (route.camera && link.camera !== route.camera) continue;
           if (phone.readyState !== WebSocket.OPEN) continue;
           phone.send(outbound);
           sent = true;
@@ -372,20 +512,24 @@ function accept(relay: Relay, socket: WebSocket) {
         return;
       }
       if (route.kind === "note") {
-        if (typeof route.note.recording === "boolean") relay.recording = route.note.recording;
-        if (route.note.recording === true && route.note.takeId) {
-          // shortcut: server time minus this phone date includes one network delay, replace with a fitted clock if dots lag the motion.
-          const phoneDate = route.note.date ?? Date.now();
-          relay.takes.set(route.note.takeId, { phoneDate, serverDate: Date.now(), markers: [] });
-          relay.activeTakeId = route.note.takeId;
-          while (relay.takes.size > 4) {
-            const oldest = relay.takes.keys().next().value;
-            if (oldest === undefined || oldest === relay.activeTakeId) break;
-            relay.takes.delete(oldest);
+        const link = relay.phones.get(socket);
+        if (link && typeof route.note.recording === "boolean") {
+          link.recording = route.note.recording;
+          if (route.note.recording === true && route.note.takeId) {
+            // shortcut: server time minus this phone date includes one network delay, replace with a fitted clock if dots lag the motion.
+            const phoneDate = route.note.date ?? Date.now();
+            relay.takes.set(route.note.takeId, { phoneDate, serverDate: Date.now(), markers: [] });
+            link.takeId = route.note.takeId;
+            while (relay.takes.size > 8) {
+              const oldest = relay.takes.keys().next().value;
+              if (oldest === undefined || [...relay.phones.values()].some((item) => item.takeId === oldest)) break;
+              relay.takes.delete(oldest);
+            }
           }
+          if (route.note.recording === false) link.takeId = null;
+          sendRoster(relay);
         }
-        if (route.note.recording === false) relay.activeTakeId = null;
-        const outbound = JSON.stringify(route.note);
+        const outbound = JSON.stringify(link ? { ...route.note, camera: link.camera } : route.note);
         for (const desktop of relay.desktops) {
           if (desktop.readyState !== WebSocket.OPEN) continue;
           desktop.send(outbound);
@@ -394,28 +538,50 @@ function accept(relay: Relay, socket: WebSocket) {
       return;
     }
     if (role !== "phone") return;
+    const link = relay.phones.get(socket);
+    if (!link) return;
     const jpeg = toBuffer(data);
     if (jpeg.length === 0) return;
-    relay.latest = jpeg;
+    relay.frames.set(link.camera, jpeg);
+    const packed = packFrame(link.camera, jpeg);
     for (const desktop of relay.desktops) {
       if (desktop.readyState !== WebSocket.OPEN) continue;
-      desktop.send(jpeg);
+      desktop.send(packed);
     }
   });
   const drop = () => {
-    const wasPhone = role === "phone";
+    const wasPhone = relay.phones.delete(socket);
     relay.desktops.delete(socket);
-    relay.phones.delete(socket);
-    if (!wasPhone || relay.phones.size > 0 || !relay.recording) return;
-    relay.recording = false;
-    const outbound = JSON.stringify({ recording: false });
-    for (const desktop of relay.desktops) {
-      if (desktop.readyState !== WebSocket.OPEN) continue;
-      desktop.send(outbound);
-    }
+    if (wasPhone) sendRoster(relay);
   };
   socket.on("close", drop);
   socket.on("error", drop);
+}
+
+function bindPhone(relay: Relay, socket: WebSocket, camera: string) {
+  for (const [other, link] of relay.phones) {
+    if (other !== socket && link.camera === camera) {
+      relay.phones.delete(other);
+      other.close();
+    }
+  }
+  relay.phones.set(socket, { camera, recording: false, takeId: null });
+  sendRoster(relay);
+}
+
+function sendRoster(relay: Relay) {
+  const cameras: { id: string; recording: boolean }[] = [];
+  const seen = new Set<string>();
+  for (const link of relay.phones.values()) {
+    if (seen.has(link.camera)) continue;
+    seen.add(link.camera);
+    cameras.push({ id: link.camera, recording: link.recording });
+  }
+  const text = JSON.stringify({ cameras });
+  for (const desktop of relay.desktops) {
+    if (desktop.readyState !== WebSocket.OPEN) continue;
+    desktop.send(text);
+  }
 }
 
 function acceptMarkers(relay: Relay, socket: WebSocket) {
@@ -504,11 +670,15 @@ function listenNatNet(relay: Relay): ChildProcess {
 
 function publishMarkers(relay: Relay, text: string) {
   relay.markerText = text;
-  if (relay.activeTakeId) {
-    const cloud = parseCloud(parseJsonText(text));
-    const take = relay.takes.get(relay.activeTakeId);
-    // shortcut: a take keeps at most 100000 samples, raise it if a long capture drops the early motion.
-    if (cloud && take && take.markers.length < 100_000) take.markers.push({ date: Date.now(), markers: cloud });
+  const cloud = parseCloud(parseJsonText(text));
+  if (cloud) {
+    const date = Date.now();
+    for (const link of relay.phones.values()) {
+      if (!link.takeId) continue;
+      const take = relay.takes.get(link.takeId);
+      // shortcut: a take keeps at most 100000 samples, raise it if a long capture drops the early motion.
+      if (take && take.markers.length < 100_000) take.markers.push({ date, markers: cloud });
+    }
   }
   for (const desktop of relay.markerDesktops) {
     if (desktop.readyState !== WebSocket.OPEN) continue;

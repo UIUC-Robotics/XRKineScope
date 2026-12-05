@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, recordBits, sameFrameShape } from "./camera";
 import { parseCommand } from "./control";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
@@ -44,6 +45,10 @@ function PhoneApp() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const frameWatch = useRef<number | null>(null);
   const linkRef = useRef<WebSocket | null>(null);
+  const [cameraName, setCameraName] = useState(readStoredCamera);
+  const cameraId = parseCameraId(cameraName);
+  const cameraRef = useRef(cameraId ?? "");
+  cameraRef.current = cameraId ?? "";
   const commands = useRef<(command: "photo" | "record") => void>(() => undefined);
   const [session, dispatch] = useReducer(reduceApp, initialSession);
   const [playing, setPlaying] = useState(false);
@@ -68,12 +73,19 @@ function PhoneApp() {
   }, []);
 
   useEffect(() => {
+    if (!cameraId) {
+      dispatch({ type: "loaded", cache: null });
+      setLoadSettled(false);
+      return undefined;
+    }
+    dispatch({ type: "loaded", cache: null });
+    setLoadSettled(false);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch("/api/calibration", { signal: controller.signal });
+        const res = await fetch(calibrationUrl(cameraId), { signal: controller.signal });
         if (!res.ok) throw new Error("Could not load the saved calibration.");
         const cache = cacheFromBody(await readJson(res));
         if (!cancelled) dispatch({ type: "loaded", cache });
@@ -88,10 +100,10 @@ function PhoneApp() {
       cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [cameraId]);
 
   useEffect(() => {
-    if (!playing) return undefined;
+    if (!playing || !cameraRef.current) return undefined;
     let alive = true;
     let sending = false;
     let named = false;
@@ -104,7 +116,7 @@ function PhoneApp() {
       socket = ws;
       linkRef.current = ws;
       ws.onopen = () => {
-        ws.send(JSON.stringify({ role: "phone" }));
+        ws.send(JSON.stringify({ role: "phone", camera: cameraRef.current }));
         named = true;
         const recorder = recorderRef.current;
         ws.send(JSON.stringify({ recording: recorder !== null && recorder.state !== "inactive" }));
@@ -112,7 +124,7 @@ function PhoneApp() {
       ws.onmessage = (event) => {
         if (typeof event.data !== "string") return;
         const command = parseCommand(event.data);
-        if (command) commands.current(command);
+        if (command) commands.current(command.command);
       };
       ws.onclose = () => {
         if (!alive || socket !== ws) return;
@@ -183,7 +195,7 @@ function PhoneApp() {
     let cancelled = false;
     void solveLens(views, board)
       .then(async (cache) => {
-        const res = await fetch("/api/calibration", {
+        const res = await fetch(calibrationUrl(cameraRef.current), {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(cache),
@@ -206,6 +218,10 @@ function PhoneApp() {
   }, [session]);
 
   async function openCamera() {
+    if (!cameraId) {
+      if (cameraName.length === 0) setStatus("Enter an ID before calibration.");
+      return;
+    }
     setError(null);
     const video = videoRef.current;
     if (!video) return;
@@ -276,7 +292,7 @@ function PhoneApp() {
         tell({ status: "Could not save the image." });
         return;
       }
-      const res = await fetch("/api/photos", {
+      const res = await fetch(captureUrl("photos", cameraRef.current), {
         method: "POST",
         headers: { "content-type": "image/jpeg" },
         body: blob,
@@ -382,7 +398,7 @@ function PhoneApp() {
       return;
     }
     try {
-      const res = await fetch("/api/clips", {
+      const res = await fetch(captureUrl("clips", cameraRef.current), {
         method: "POST",
         headers: { "content-type": blob.type || "application/octet-stream" },
         body: blob,
@@ -395,7 +411,7 @@ function PhoneApp() {
       const noted = await fetch("/api/takes", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take }),
+        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current }),
       });
       const body = noted.ok ? await readJson(noted) : null;
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
@@ -406,6 +422,10 @@ function PhoneApp() {
   }
 
   function begin() {
+    if (!cameraId) {
+      setStatus("Enter an ID before calibration.");
+      return;
+    }
     if (session.kind !== "ready" || !loadSettled) return;
     setReview(null);
     setStatus(null);
@@ -473,6 +493,35 @@ function PhoneApp() {
 
   return (
     <div className="stage">
+      <form className="name" onSubmit={(event) => event.preventDefault()}>
+        <label>
+          ID
+          <input
+            value={cameraName}
+            disabled={playing}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={64}
+            aria-label="Phone ID"
+            onChange={(event) => {
+              const next = event.target.value;
+              setCameraName(next);
+              const id = parseCameraId(next);
+              if (!id) return;
+              setStatus((current) => (current === "Enter an ID before calibration." ? null : current));
+              try {
+                localStorage.setItem("xrk-camera", id);
+              } catch {
+                // This visit can still use the id.
+              }
+            }}
+          />
+        </label>
+        {!playing && cameraName.length > 0 && !cameraId ? (
+          <p className="status">Use letters, numbers, - and _.</p>
+        ) : null}
+      </form>
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
       <div className="bar">
@@ -674,6 +723,22 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   if (error instanceof Error) return error.name;
   return "The camera request failed.";
+}
+
+function readStoredCamera(): string {
+  try {
+    return parseCameraId(localStorage.getItem("xrk-camera")) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function calibrationUrl(camera: string): string {
+  return `/api/calibration?camera=${encodeURIComponent(camera)}`;
+}
+
+function captureUrl(kind: "photos" | "clips", camera: string): string {
+  return `/api/${kind}?camera=${encodeURIComponent(camera)}`;
 }
 
 const root = document.getElementById("root");

@@ -5,10 +5,13 @@ import {
   initialPhase,
   originAxes,
   parseCloud,
+  parseExtrinsic,
   project,
   projectDistorted,
   reduceAnchors,
   pairOffset,
+  rigidBodyNames,
+  serializeExtrinsic,
   solveCameraPose,
   type Anchor,
   type Lens,
@@ -157,6 +160,25 @@ it("keeps the pixel error when one click is far from the others", () => {
   const worst = offsets.reduce((best, row) => ((row.pixels ?? -1) > (best.pixels ?? -1) ? row : best));
   expect(worst.id).toBe("a");
   expect(worst.pixels).toBeGreaterThan(5);
+});
+
+it("lists rigid body names and keeps the chosen name on the pose", () => {
+  expect(
+    rigidBodyNames([
+      { id: "CamViewer:0" },
+      { id: "CamViewer:1" },
+      { id: "unlabeled:0" },
+      { id: "wand:0" },
+      { id: "loose" },
+    ]),
+  ).toEqual(["CamViewer", "wand"]);
+  const savedAt = "2020-01-01T00:00:00.000Z";
+  const file = serializeExtrinsic(pose, 0.4, 100, 80, savedAt, "CamViewer");
+  expect(parseExtrinsic(file)?.body).toBe("CamViewer");
+  const older = serializeExtrinsic(pose, 0.4, 100, 80, savedAt, null);
+  expect(parseExtrinsic(older)?.body).toBeNull();
+  expect("body" in older).toBe(false);
+  expect(parseExtrinsic({ ...file, body: "" })).toBeNull();
 });
 
 it("rejects four anchors, a rigid cloud, and a repeated marker id", () => {
