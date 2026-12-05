@@ -97,7 +97,7 @@ From the repository root, run:
 cargo test --manifest-path rust/Cargo.toml
 ```
 
-The tests check the same pixels as the camera check. A query between two poses returns the midpoint translation and the halfway rotation. A query outside that span returns nothing.
+The tests check the same pixels as the camera check. `e2e` loads a profile, takes the pose at one frame time, and checks that pixel. `behavior` checks the error a caller branches on, and that a sign-flipped quaternion takes the short rotation. A query outside the pose span returns nothing.
 
 This module does not solve a checkerboard. It does not run the SE3 filter. Those steps call `core` later.
 
