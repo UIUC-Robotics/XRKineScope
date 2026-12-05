@@ -23,6 +23,7 @@ import {
 } from "./src/cameras";
 import { markersFromNatNet } from "./src/natnet";
 import { rememberSample, sceneMessage, type SceneSample } from "./src/scene";
+import { VrpnSession } from "./src/vrpn";
 import { burnDots } from "./src/burn";
 import { textRoute } from "./src/control";
 import { dotsForFrame, lensOnFrame, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
@@ -108,7 +109,13 @@ export function xrkDev(): Plugin {
         const bound = server.httpServer?.address();
         const port = typeof bound === "object" && bound ? bound.port : httpPort();
         console.log(`xrkinescope http://127.0.0.1:${port}`);
-        const natnet = listenNatNet(relay);
+        let vrpn: ChildProcess | null = null;
+        const configuredHost = process.env.XRK_VRPN_HOST?.trim() ?? "";
+        const natnet = listenNatNet(relay, (host) => {
+          if (vrpn || configuredHost) return;
+          vrpn = listenVrpn(relay, host);
+        });
+        if (configuredHost) vrpn = listenVrpn(relay, configuredHost);
         const ingestHttp = createHttp((_req, res) => {
           res.writeHead(404);
           res.end();
@@ -122,6 +129,7 @@ export function xrkDev(): Plugin {
         });
         server.httpServer?.on("close", () => {
           natnet.kill();
+          vrpn?.kill();
           ingestHttp.close();
         });
         if (!certificate) {
@@ -646,16 +654,16 @@ for iface in ifaces:
         print(f"join {iface}: {error}", file=sys.stderr, flush=True)
 last = 0.0
 while True:
-    packet = sock.recv(65535)
+    packet, addr = sock.recvfrom(65535)
     now = time.monotonic()
     if now - last < 0.2:
         continue
     last = now
-    sys.stdout.write(base64.b64encode(packet).decode() + "\\n")
+    sys.stdout.write(addr[0] + " " + base64.b64encode(packet).decode() + "\\n")
     sys.stdout.flush()
 `;
 
-function listenNatNet(relay: Relay): ChildProcess {
+function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProcess {
   const child = spawn("python3", ["-c", NATNET_LISTENER, NATNET_GROUP, String(NATNET_PORT), ...lanAddresses()], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -668,7 +676,9 @@ function listenNatNet(relay: Relay): ChildProcess {
     pending = lines.pop() ?? "";
     for (const line of lines) {
       if (!line) continue;
-      const points = markersFromNatNet(Buffer.from(line, "base64"));
+      const parsed = natnetLine(line);
+      if (parsed.host) onHost(parsed.host);
+      const points = markersFromNatNet(Buffer.from(parsed.packet, "base64"));
       if (!points) continue;
       if (!reported) {
         reported = true;
@@ -687,6 +697,72 @@ function listenNatNet(relay: Relay): ChildProcess {
   });
   console.log("xrkinescope natnet listening");
   return child;
+}
+
+function natnetLine(line: string): { host: string | null; packet: string } {
+  const space = line.indexOf(" ");
+  if (space <= 0) return { host: null, packet: line };
+  const host = line.slice(0, space);
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return { host: null, packet: line };
+  return { host, packet: line.slice(space + 1) };
+}
+
+const vrpnScript = fileURLToPath(new URL("./vrpn-listen.py", import.meta.url));
+
+function listenVrpn(relay: Relay, host: string): ChildProcess {
+  const port = process.env.XRK_VRPN_PORT?.trim() || "3883";
+  const child = spawn("python3", [vrpnScript, host, port], { stdio: ["ignore", "pipe", "pipe"] });
+  const session = new VrpnSession();
+  const seen = new Map<string, number>();
+  let pending = "";
+  let announced = false;
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    pending += chunk;
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line) continue;
+      const pose = session.note(Buffer.from(line, "base64"));
+      if (!pose) continue;
+      const stream = `vrpn/${pose.name}`;
+      if (stream.length > 128) continue;
+      const now = Date.now();
+      if (now - (seen.get(stream) ?? 0) < 50) continue;
+      seen.set(stream, now);
+      if (!announced) {
+        announced = true;
+        console.log(`xrkinescope vrpn ${host} ${pose.name}`);
+      }
+      publishScene(relay, {
+        version: 1,
+        source: "vrpn",
+        stream,
+        kind: "pose",
+        frame: "mocap_world",
+        data: { position_m: pose.position, quaternion_xyzw: pose.rotation },
+      });
+    }
+  });
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    const text = chunk.trim();
+    if (text) console.log(`xrkinescope vrpn ${text}`);
+  });
+  child.on("error", (error) => {
+    console.log(`xrkinescope vrpn unavailable: ${error.message}`);
+  });
+  console.log(`xrkinescope vrpn ${host}:${port}`);
+  return child;
+}
+
+function publishScene(relay: Relay, value: unknown) {
+  if (!rememberSample(relay.samples, value)) return;
+  const message = sceneMessage(relay.samples);
+  for (const desktop of relay.ingestDesktops) {
+    if (desktop.readyState !== WebSocket.OPEN) continue;
+    desktop.send(message);
+  }
 }
 
 function publishMarkers(relay: Relay, text: string) {
