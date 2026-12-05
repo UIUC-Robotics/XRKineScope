@@ -444,7 +444,13 @@ function connectIngest() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${protocol}://${location.host}/v1/ingest`);
   socket.addEventListener("message", (event) => {
-    const sample = JSON.parse(event.data);
+    let sample;
+    try {
+      sample = JSON.parse(event.data);
+    } catch (error) {
+      status.textContent = `Rod message was not JSON: ${error.message}`;
+      return;
+    }
     if (sample.kind !== "pose_field") return;
     if (view.width === 0) useSynthetic();
     applyRod(sample);
