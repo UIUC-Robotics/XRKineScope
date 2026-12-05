@@ -11,11 +11,18 @@
         color: #eee;
         font: 16px/1.4 sans-serif;
       }
-      button {
+      button,
+      input {
         min-height: 44px;
         margin: 0 8px 12px 0;
         padding: 10px 14px;
         font: inherit;
+      }
+      label {
+        display: inline-block;
+        margin: 0 12px 12px 0;
+      }
+      button {
         color: #eee;
         background: #2a2a2a;
         border: 1px solid #888;
@@ -107,6 +114,8 @@
     <button id="synthetic" type="button">Synthetic frame</button>
     <button id="rod-demo" type="button">Show rod</button>
     <button id="save" type="button">Save image</button>
+    <label>Focal length <input id="fx" type="number" min="1" step="1" value="640" /></label>
+    <label>Calibration file <input id="calibration-file" type="file" accept="application/json" /></label>
     <p id="status">Idle.</p>
     <pre id="clip">phase idle</pre>
     <div id="stage">

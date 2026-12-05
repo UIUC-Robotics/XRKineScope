@@ -61,11 +61,31 @@ Use the video controls to play the clip. Tap **Download clip** to keep the file.
 Google Chrome must be installed.
 
 ```
-node --test spike/project.test.mjs spike/imu.test.mjs spike/clip.test.mjs
+node --test spike/project.test.mjs spike/imu.test.mjs spike/clip.test.mjs spike/rod.test.mjs
 node spike/check.mjs
 ```
 
-The second command opens a headless Chrome, saves both frames, checks the motion text, and records about one second. The clip stays in the browser. It does not read a physical phone.
+The second command opens a headless Chrome, saves both frames, checks the motion text, records about one second, and checks that a published rod moves on the frame. The clip stays in the browser. It does not read a physical phone.
+
+## Show a rod
+
+Start the server. On the phone, open the printed `https` address and tap **Use camera**. On this Mac, publish a rod in the camera frame.
+
+```
+node spike/publish-rod.mjs
+```
+
+The white line is the rod centerline. The short colored arms are the station axes, labeled x, y, and z. **Show rod** draws one fixed sample when you are not publishing.
+
+The page listens on `/v1/ingest`. A message is a `pose_field`. `frame` `camera` means the positions are already in the camera frame, in meters. `frame` `mocap_world` uses the loaded pose.
+
+## Set the calibration
+
+The default focal length is the image width, the principal point is the center, and distortion is zero. Change **Focal length** and the rod moves. A larger value spreads the stations apart.
+
+To load a profile, choose a JSON file with `fx`, `fy`, `cx`, `cy`, optional `k1`, `k2`, `p1`, `p2`, `k3`, and an optional 16-number `pose`. The pose is `T_C_W`, row major. It maps a world point into the camera. A `camera` frame sample ignores that pose.
+
+This slice does not solve a checkerboard and it does not read Motive. OpenCV is not installed here, and the motion-capture machines are not part of this check. Use the focal length and the pose file to see whether an overlay sits on a real object. Anchor calibration and a checkerboard solve are still later.
 
 ## Stop
 

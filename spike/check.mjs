@@ -216,9 +216,42 @@ async function runRod() {
     if (text.includes("s 0 320.0 240.0")) break;
     await delay(100);
   }
+  if (!text.includes("s 0 320.0 240.0")) throw new Error(`rod: ${text || "no rod"}`);
+  const published = {
+    version: 1,
+    source: "check",
+    stream: "rod/main",
+    kind: "pose_field",
+    frame: "camera",
+    clock_id: "check",
+    timestamp_ns: "1",
+    sequence: 2,
+    data: {
+      s_m: [0],
+      positions_m: [[0.1, 0, 1]],
+      quaternions_xyzw: [[0, 0, 0, 1]],
+    },
+  };
+  const publisher = new WebSocket(`ws://127.0.0.1:${pagePort}/v1/ingest`);
+  await new Promise((resolve, reject) => {
+    publisher.addEventListener("open", resolve, { once: true });
+    publisher.addEventListener("error", reject, { once: true });
+  });
+  publisher.send(JSON.stringify(published));
+  const pushed = Date.now();
+  while (Date.now() - pushed < 5000) {
+    const result = await send("Runtime.evaluate", {
+      expression: "document.querySelector('#rod').textContent",
+      returnByValue: true,
+    });
+    text = result.result.value || "";
+    if (text.includes("s 0 384.0 240.0")) break;
+    await delay(100);
+  }
+  publisher.close();
   ws.close();
   await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`);
-  if (!text.includes("s 0 320.0 240.0")) throw new Error(`rod: ${text || "no rod"}`);
+  if (!text.includes("s 0 384.0 240.0")) throw new Error(`rod publish: ${text}`);
   return { text };
 }
 

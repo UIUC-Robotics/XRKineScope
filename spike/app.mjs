@@ -394,6 +394,25 @@ document.querySelector("#rod-demo").addEventListener("click", () => {
   if (view.width === 0) useSynthetic();
   applyRod(demoRod());
 });
+document.querySelector("#fx").addEventListener("change", (event) => {
+  const scene = currentScene();
+  applyCalibration({
+    ...scene.calibration,
+    fx: Number(event.target.value),
+    fy: Number(event.target.value),
+    pose: scene.pose,
+  });
+});
+document.querySelector("#calibration-file").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    applyCalibration(JSON.parse(await file.text()));
+    status.textContent = `Calibration loaded from ${file.name}.`;
+  } catch (error) {
+    status.textContent = `Calibration failed: ${error.message}`;
+  }
+});
 recordButton.addEventListener("click", () => {
   if (clip.phase === "recording") stopRecording();
   else startRecording();
@@ -420,6 +439,19 @@ document.querySelector("#save").addEventListener("click", async () => {
 });
 
 renderClip();
+
+function connectIngest() {
+  const protocol = location.protocol === "https:" ? "wss" : "ws";
+  const socket = new WebSocket(`${protocol}://${location.host}/v1/ingest`);
+  socket.addEventListener("message", (event) => {
+    const sample = JSON.parse(event.data);
+    if (sample.kind !== "pose_field") return;
+    if (view.width === 0) useSynthetic();
+    applyRod(sample);
+  });
+}
+
+connectIngest();
 
 const query = new URLSearchParams(location.search);
 if (query.get("mode") === "synthetic") useSynthetic();

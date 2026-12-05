@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -103,6 +104,71 @@ const server = createHttp(async (req, res) => {
   }
 });
 
+const ingestClients = new Set();
+
+function websocketAccept(key) {
+  return createHash("sha1")
+    .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+    .digest("base64");
+}
+
+function sendText(socket, text) {
+  const payload = Buffer.from(text);
+  const header = [0x81];
+  if (payload.length < 126) header.push(payload.length);
+  else header.push(126, (payload.length >> 8) & 255, payload.length & 255);
+  socket.write(Buffer.concat([Buffer.from(header), payload]));
+}
+
+function readTextFrame(buffer) {
+  if (buffer.length < 2) return null;
+  const opcode = buffer[0] & 0x0f;
+  if (opcode === 0x8) return null;
+  let length = buffer[1] & 0x7f;
+  let offset = 2;
+  if (length === 126) {
+    length = buffer.readUInt16BE(2);
+    offset = 4;
+  }
+  const masked = (buffer[1] & 0x80) !== 0;
+  let mask = null;
+  if (masked) {
+    mask = buffer.subarray(offset, offset + 4);
+    offset += 4;
+  }
+  const payload = Buffer.from(buffer.subarray(offset, offset + length));
+  if (masked) {
+    for (let index = 0; index < payload.length; index += 1) payload[index] ^= mask[index % 4];
+  }
+  if (opcode !== 0x1) return null;
+  return payload.toString("utf8");
+}
+
+function attachIngest(socketServer) {
+  socketServer.on("upgrade", (request, socket) => {
+    if (request.url !== "/v1/ingest") {
+      socket.destroy();
+      return;
+    }
+    const key = request.headers["sec-websocket-key"];
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${websocketAccept(key)}\r\n\r\n`,
+    );
+    ingestClients.add(socket);
+    socket.on("data", (chunk) => {
+      const text = readTextFrame(chunk);
+      if (!text) return;
+      for (const client of ingestClients) {
+        if (client !== socket) sendText(client, text);
+      }
+    });
+    socket.on("close", () => ingestClients.delete(socket));
+    socket.on("end", () => ingestClients.delete(socket));
+  });
+}
+
+attachIngest(server);
+
 server.listen(port, "127.0.0.1", () => {
   console.log(`spike http://127.0.0.1:${port}`);
 });
@@ -111,6 +177,7 @@ const addresses = lanAddresses();
 const certificate = localCertificate(addresses);
 if (certificate) {
   const tls = createHttps(certificate, (req, res) => server.emit("request", req, res));
+  attachIngest(tls);
   tls.on("error", (error) => {
     console.log(`spike https unavailable: ${error.message}`);
   });
