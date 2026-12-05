@@ -7,12 +7,12 @@ export type CameraRequest = {
 // Exact sizes fail fast when the phone has no such mode. 4:3 matches the saved lens.
 // shortcut: 4K collect can stall OpenCV.js, drop 3840×2160 if Collect stops finishing.
 export const cameraRequests: CameraRequest[] = [
-  { video: { facingMode: { ideal: "environment" }, width: 1920, height: 1440 }, minShort: 1440, minLong: 1920 },
-  { video: { facingMode: { ideal: "environment" }, width: 1440, height: 1080 }, minShort: 1080, minLong: 1440 },
-  { video: { facingMode: { ideal: "environment" }, width: 1280, height: 960 }, minShort: 960, minLong: 1280 },
-  { video: { facingMode: { ideal: "environment" }, width: 3840, height: 2160 }, minShort: 2160, minLong: 3840 },
-  { video: { facingMode: { ideal: "environment" }, width: 1920, height: 1080 }, minShort: 1080, minLong: 1920 },
-  { video: { facingMode: { ideal: "environment" }, width: 1280, height: 720 }, minShort: 720, minLong: 1280 },
+  { video: { facingMode: { ideal: "environment" }, width: { exact: 1920 }, height: { exact: 1440 } }, minShort: 1440, minLong: 1920 },
+  { video: { facingMode: { ideal: "environment" }, width: { exact: 1440 }, height: { exact: 1080 } }, minShort: 1080, minLong: 1440 },
+  { video: { facingMode: { ideal: "environment" }, width: { exact: 1280 }, height: { exact: 960 } }, minShort: 960, minLong: 1280 },
+  { video: { facingMode: { ideal: "environment" }, width: { exact: 3840 }, height: { exact: 2160 } }, minShort: 2160, minLong: 3840 },
+  { video: { facingMode: { ideal: "environment" }, width: { exact: 1920 }, height: { exact: 1080 } }, minShort: 1080, minLong: 1920 },
+  { video: { facingMode: { ideal: "environment" }, width: { exact: 1280 }, height: { exact: 720 } }, minShort: 720, minLong: 1280 },
   {
     video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } },
     minShort: 720,

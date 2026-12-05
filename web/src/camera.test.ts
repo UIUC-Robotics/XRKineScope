@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { cameraRequests, frameFits, isPermissionError, previewDue, recordBits, sameFrameShape } from "./camera";
 
 it("asks for a larger frame before the default camera size", () => {
+  expect(cameraRequests[0]?.video.width).toEqual({ exact: 1920 });
+  expect(cameraRequests[0]?.video.height).toEqual({ exact: 1440 });
   expect(cameraRequests[0]?.minLong).toBeGreaterThan(960);
   expect(cameraRequests.at(-1)).toEqual({
     video: { facingMode: { ideal: "environment" } },
