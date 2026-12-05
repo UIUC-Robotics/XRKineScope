@@ -1,0 +1,652 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createReadStream, mkdtempSync, readFileSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import { createServer as createHttps } from "node:https";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
+import type { Plugin } from "vite";
+import { parseCloud, parseExtrinsic, serializeExtrinsic, type ExtrinsicFile } from "./src/anchors";
+import { markersFromNatNet } from "./src/natnet";
+import { burnDots } from "./src/burn";
+import { textRoute } from "./src/control";
+import { dotsForFrame, lensOnFrame, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
+import { parseCalibrationCache, type CalibrationCache } from "./src/session";
+
+const webRoot = fileURLToPath(new URL(".", import.meta.url));
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const opencvPath = fileURLToPath(new URL("../node_modules/@techstark/opencv-js/dist/opencv.js", import.meta.url));
+const cachePath = join(webRoot, "calibration-cache.json");
+const cacheTmpPath = join(webRoot, "calibration-cache.json.tmp");
+const extrinsicPath = join(webRoot, "extrinsic.json");
+const extrinsicTmpPath = join(webRoot, "extrinsic.json.tmp");
+const capturesDir = join(repoRoot, "captures");
+
+export function httpPort(): number {
+  return Number(process.env.XRK_PORT || 8731);
+}
+
+export function tlsPort(): number {
+  return Number(process.env.XRK_TLS_PORT || 8732);
+}
+
+type TakeLog = {
+  phoneDate: number;
+  serverDate: number;
+  markers: TimedMarkers[];
+};
+
+type Relay = {
+  latest: Buffer | null;
+  recording: boolean;
+  desktops: Set<WebSocket>;
+  phones: Set<WebSocket>;
+  markerText: string | null;
+  markerDesktops: Set<WebSocket>;
+  activeTakeId: string | null;
+  takes: Map<string, TakeLog>;
+};
+
+type RouteContext = {
+  tlsPort: number;
+  hosts: string[];
+  relay: Relay;
+};
+
+export function xrkDev(): Plugin {
+  const relay = createRelay();
+  let booted = false;
+  return {
+    name: "xrk-pages",
+    enforce: "pre",
+    configureServer(server) {
+      const tls = tlsPort();
+      const addresses = lanAddresses();
+      const hosts = addresses.length > 0 ? addresses : ["127.0.0.1"];
+      server.middlewares.use((req, res, next) => {
+        if (serveOpenCv(req, res)) return;
+        rewritePhoneRoot(req, tls);
+        route(req, res, next, { tlsPort: tls, hosts, relay }).catch((error: unknown) => {
+          if (res.headersSent) return;
+          const message = error instanceof Error ? error.message : "error";
+          res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+          res.end(message);
+        });
+      });
+      if (process.env.VITEST || booted || !server.httpServer) return;
+      booted = true;
+      const certificate = localCertificate(addresses);
+      attachRelay(server.httpServer, relay, false);
+      server.httpServer.once("listening", () => {
+        const bound = server.httpServer?.address();
+        const port = typeof bound === "object" && bound ? bound.port : httpPort();
+        console.log(`xrkinescope http://127.0.0.1:${port}`);
+        const natnet = listenNatNet(relay);
+        server.httpServer?.on("close", () => {
+          natnet.kill();
+        });
+        if (!certificate) {
+          console.log("xrkinescope https unavailable: openssl did not write a certificate");
+          return;
+        }
+        const httpsServer = createHttps(certificate, server.middlewares);
+        attachRelay(httpsServer, relay, true);
+        httpsServer.on("error", (error) => {
+          console.log(`xrkinescope https unavailable: ${error.message}`);
+        });
+        httpsServer.listen(tls, "0.0.0.0", () => {
+          for (const host of hosts) console.log(`xrkinescope https://${host}:${tls}`);
+        });
+        server.httpServer?.on("close", () => {
+          httpsServer.close();
+        });
+      });
+    },
+  };
+}
+
+function serveOpenCv(req: IncomingMessage, res: ServerResponse): boolean {
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
+  if (pathname(req.url) !== "/opencv.js") return false;
+  res.setHeader("content-type", "text/javascript; charset=utf-8");
+  res.setHeader("cache-control", "no-cache");
+  if (req.method === "HEAD") {
+    res.end();
+    return true;
+  }
+  createReadStream(opencvPath).pipe(res);
+  return true;
+}
+
+function rewritePhoneRoot(req: IncomingMessage, port: number): void {
+  if (req.method !== "GET" && req.method !== "HEAD") return;
+  if (req.socket.localPort !== port) return;
+  const raw = req.url ?? "/";
+  const queryAt = raw.indexOf("?");
+  const path = queryAt === -1 ? raw : raw.slice(0, queryAt);
+  if (path !== "/") return;
+  const search = queryAt === -1 ? "" : raw.slice(queryAt);
+  req.url = `/phone.html${search}`;
+}
+
+async function route(
+  req: IncomingMessage,
+  res: ServerResponse,
+  next: (error?: unknown) => void,
+  ctx: RouteContext,
+): Promise<void> {
+  const path = pathname(req.url);
+  if (!path.startsWith("/api/")) {
+    next();
+    return;
+  }
+  if (path === "/api/host" && req.method === "GET") {
+    sendJson(res, 200, { httpsPort: ctx.tlsPort, addresses: ctx.hosts });
+    return;
+  }
+  if (path === "/api/calibration" && req.method === "GET") {
+    sendJson(res, 200, { cache: await readCalibration() });
+    return;
+  }
+  if (path === "/api/calibration" && req.method === "PUT") {
+    await putCalibration(req, res);
+    return;
+  }
+  if (path === "/api/extrinsic" && req.method === "GET") {
+    sendJson(res, 200, { extrinsic: await readExtrinsic() });
+    return;
+  }
+  if (path === "/api/extrinsic" && req.method === "PUT") {
+    await putExtrinsic(req, res);
+    return;
+  }
+  if (path === "/api/photos" && req.method === "POST") {
+    await writeCapture(req, res, "photo");
+    return;
+  }
+  if (path === "/api/clips" && req.method === "POST") {
+    await writeCapture(req, res, "clip");
+    return;
+  }
+  if (path === "/api/takes" && req.method === "POST") {
+    await putTake(req, res, ctx.relay);
+    return;
+  }
+  sendJson(res, 404, { error: "not found" });
+}
+
+async function readCalibration(): Promise<CalibrationCache | null> {
+  let text: string;
+  try {
+    text = await readFile(cachePath, "utf8");
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return parseCalibrationCache(value);
+}
+
+async function putCalibration(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const body = await readBody(req);
+  let value: unknown;
+  try {
+    value = JSON.parse(body.toString("utf8"));
+  } catch {
+    sendJson(res, 400, { error: "bad calibration" });
+    return;
+  }
+  const cache = parseCalibrationCache(value);
+  if (!cache) {
+    sendJson(res, 400, { error: "bad calibration" });
+    return;
+  }
+  await writeFile(cacheTmpPath, `${JSON.stringify(cache, null, 2)}\n`);
+  await rename(cacheTmpPath, cachePath);
+  sendJson(res, 200, { cache });
+}
+
+async function writeCapture(req: IncomingMessage, res: ServerResponse, kind: "photo" | "clip"): Promise<void> {
+  const body = await readBody(req);
+  if (body.length === 0) {
+    sendJson(res, 400, { error: "empty body" });
+    return;
+  }
+  await mkdir(capturesDir, { recursive: true });
+  const name =
+    kind === "photo"
+      ? `photo-${Date.now()}.jpg`
+      : `clip-${Date.now()}.${clipExtension(headerValue(req.headers["content-type"]))}`;
+  await writeFile(join(capturesDir, name), body);
+  sendJson(res, 200, { file: name });
+}
+
+async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay): Promise<void> {
+  const body = await readBody(req);
+  let value: unknown;
+  try {
+    value = JSON.parse(body.toString("utf8"));
+  } catch {
+    sendJson(res, 400, { error: "bad take" });
+    return;
+  }
+  const take = parseTake(value);
+  if (!take) {
+    sendJson(res, 400, { error: "bad take" });
+    return;
+  }
+  const log = relay.takes.get(take.takeId) ?? null;
+  if (log) relay.takes.delete(take.takeId);
+  if (relay.activeTakeId === take.takeId) relay.activeTakeId = null;
+  const cameraPath = join(capturesDir, take.file);
+  const phoneDate = log?.phoneDate ?? take.startedDate;
+  const serverDate = log?.serverDate ?? take.startedDate;
+  const markers = log?.markers ?? [];
+  const sidecar = {
+    file: take.file,
+    startedDate: take.startedDate,
+    phoneDate,
+    serverDate,
+    frameRate: take.frameRate,
+    frames: take.frames,
+    markers,
+  };
+  await writeFile(jsonPathFor(cameraPath), `${JSON.stringify(sidecar)}\n`);
+  const cache = await readCalibration();
+  const extrinsic = await readExtrinsic();
+  const pose = extrinsic ? parseExtrinsic(extrinsic) : null;
+  if (!cache || !pose || markers.length === 0) {
+    sendJson(res, 200, { file: take.file, data: null });
+    return;
+  }
+  const dataName = take.file.replace(/\.[^.]+$/, "-data.mp4");
+  const drawn = await burnDots(cameraPath, join(capturesDir, dataName), (frame, fps, width, height) => {
+    const lens = lensOnFrame(cache, width, height);
+    if (!lens) return [];
+    return dotsForFrame(lens, pose.pose, markers, take.frames, phoneDate, serverDate, mediaTimeAt(take.frames, frame, fps));
+  });
+  sendJson(res, 200, { file: take.file, data: drawn ? dataName : null });
+}
+
+function jsonPathFor(cameraPath: string): string {
+  return cameraPath.replace(/\.[^.]+$/, ".json");
+}
+
+function parseJsonText(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+async function readExtrinsic(): Promise<ExtrinsicFile | null> {
+  let text: string;
+  try {
+    text = await readFile(extrinsicPath, "utf8");
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = parseExtrinsic(value);
+  if (!parsed) return null;
+  return serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt);
+}
+
+async function putExtrinsic(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const body = await readBody(req);
+  let value: unknown;
+  try {
+    value = JSON.parse(body.toString("utf8"));
+  } catch {
+    sendJson(res, 400, { error: "bad extrinsic" });
+    return;
+  }
+  const parsed = parseExtrinsic(value);
+  if (!parsed) {
+    sendJson(res, 400, { error: "bad extrinsic" });
+    return;
+  }
+  const saved = serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt);
+  await writeFile(extrinsicTmpPath, `${JSON.stringify(saved, null, 2)}\n`);
+  await rename(extrinsicTmpPath, extrinsicPath);
+  sendJson(res, 200, saved);
+}
+
+function createRelay(): Relay {
+  return {
+    latest: null,
+    recording: false,
+    desktops: new Set(),
+    phones: new Set(),
+    markerText: null,
+    markerDesktops: new Set(),
+    activeTakeId: null,
+    takes: new Map(),
+  };
+}
+
+function accept(relay: Relay, socket: WebSocket) {
+  let role: "phone" | "desktop" | null = null;
+  socket.on("message", (data: RawData, isBinary: boolean) => {
+    if (!isBinary) {
+      const route = textRoute(role, toBuffer(data).toString("utf8"));
+      if (route.kind === "join") {
+        role = route.role;
+        if (route.role === "desktop") {
+          relay.desktops.add(socket);
+          if (socket.readyState !== WebSocket.OPEN) return;
+          socket.send(JSON.stringify({ recording: relay.recording }));
+          if (relay.latest) socket.send(relay.latest);
+        } else {
+          relay.phones.add(socket);
+        }
+        return;
+      }
+      if (route.kind === "command") {
+        const outbound = JSON.stringify({ command: route.command });
+        let sent = false;
+        for (const phone of relay.phones) {
+          if (phone.readyState !== WebSocket.OPEN) continue;
+          phone.send(outbound);
+          sent = true;
+        }
+        if (!sent && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ status: "The phone is not connected." }));
+        }
+        return;
+      }
+      if (route.kind === "note") {
+        if (typeof route.note.recording === "boolean") relay.recording = route.note.recording;
+        if (route.note.recording === true && route.note.takeId) {
+          // shortcut: server time minus this phone date includes one network delay, replace with a fitted clock if dots lag the motion.
+          const phoneDate = route.note.date ?? Date.now();
+          relay.takes.set(route.note.takeId, { phoneDate, serverDate: Date.now(), markers: [] });
+          relay.activeTakeId = route.note.takeId;
+          while (relay.takes.size > 4) {
+            const oldest = relay.takes.keys().next().value;
+            if (oldest === undefined || oldest === relay.activeTakeId) break;
+            relay.takes.delete(oldest);
+          }
+        }
+        if (route.note.recording === false) relay.activeTakeId = null;
+        const outbound = JSON.stringify(route.note);
+        for (const desktop of relay.desktops) {
+          if (desktop.readyState !== WebSocket.OPEN) continue;
+          desktop.send(outbound);
+        }
+      }
+      return;
+    }
+    if (role !== "phone") return;
+    const jpeg = toBuffer(data);
+    if (jpeg.length === 0) return;
+    relay.latest = jpeg;
+    for (const desktop of relay.desktops) {
+      if (desktop.readyState !== WebSocket.OPEN) continue;
+      desktop.send(jpeg);
+    }
+  });
+  const drop = () => {
+    const wasPhone = role === "phone";
+    relay.desktops.delete(socket);
+    relay.phones.delete(socket);
+    if (!wasPhone || relay.phones.size > 0 || !relay.recording) return;
+    relay.recording = false;
+    const outbound = JSON.stringify({ recording: false });
+    for (const desktop of relay.desktops) {
+      if (desktop.readyState !== WebSocket.OPEN) continue;
+      desktop.send(outbound);
+    }
+  };
+  socket.on("close", drop);
+  socket.on("error", drop);
+}
+
+function acceptMarkers(relay: Relay, socket: WebSocket) {
+  socket.on("message", (data: RawData, isBinary: boolean) => {
+    if (isBinary) return;
+    const text = toBuffer(data).toString("utf8");
+    if (isDesktopRole(text)) {
+      relay.markerDesktops.add(socket);
+      if (relay.markerText !== null && socket.readyState === WebSocket.OPEN) socket.send(relay.markerText);
+      return;
+    }
+    publishMarkers(relay, text);
+  });
+  const drop = () => {
+    relay.markerDesktops.delete(socket);
+  };
+  socket.on("close", drop);
+  socket.on("error", drop);
+}
+
+const NATNET_GROUP = "239.255.42.99";
+const NATNET_PORT = 1511;
+
+// Node's own UDP socket is refused by macOS local-network privacy (EHOSTUNREACH). A python3 child is allowed and forwards one frame every 200ms.
+const NATNET_LISTENER = `
+import base64, socket, sys, time
+group, port, ifaces = sys.argv[1], int(sys.argv[2]), sys.argv[3:] or ["0.0.0.0"]
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+reuse = getattr(socket, "SO_REUSEPORT", None)
+if reuse is not None:
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, reuse, 1)
+    except OSError:
+        pass
+sock.bind(("0.0.0.0", port))
+for iface in ifaces:
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(group) + socket.inet_aton(iface))
+    except OSError as error:
+        print(f"join {iface}: {error}", file=sys.stderr, flush=True)
+last = 0.0
+while True:
+    packet = sock.recv(65535)
+    now = time.monotonic()
+    if now - last < 0.2:
+        continue
+    last = now
+    sys.stdout.write(base64.b64encode(packet).decode() + "\\n")
+    sys.stdout.flush()
+`;
+
+function listenNatNet(relay: Relay): ChildProcess {
+  const child = spawn("python3", ["-c", NATNET_LISTENER, NATNET_GROUP, String(NATNET_PORT), ...lanAddresses()], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let reported = false;
+  let pending = "";
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    pending += chunk;
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line) continue;
+      const points = markersFromNatNet(Buffer.from(line, "base64"));
+      if (!points) continue;
+      if (!reported) {
+        reported = true;
+        console.log(`xrkinescope natnet ${points.length} markers`);
+      }
+      publishMarkers(relay, JSON.stringify({ kind: "markers", points }));
+    }
+  });
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    const text = chunk.trim();
+    if (text) console.log(`xrkinescope natnet ${text}`);
+  });
+  child.on("error", (error) => {
+    console.log(`xrkinescope natnet unavailable: ${error.message}`);
+  });
+  console.log("xrkinescope natnet listening");
+  return child;
+}
+
+function publishMarkers(relay: Relay, text: string) {
+  relay.markerText = text;
+  if (relay.activeTakeId) {
+    const cloud = parseCloud(parseJsonText(text));
+    const take = relay.takes.get(relay.activeTakeId);
+    // shortcut: a take keeps at most 100000 samples, raise it if a long capture drops the early motion.
+    if (cloud && take && take.markers.length < 100_000) take.markers.push({ date: Date.now(), markers: cloud });
+  }
+  for (const desktop of relay.markerDesktops) {
+    if (desktop.readyState !== WebSocket.OPEN) continue;
+    desktop.send(text);
+  }
+}
+
+function isDesktopRole(text: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  return isRecord(value) && value.role === "desktop";
+}
+
+function attachRelay(server: EventEmitter, relay: Relay, destroyOther: boolean) {
+  const cameras = new WebSocketServer({ noServer: true });
+  const markers = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const path = (req.url ?? "").split("?")[0];
+    if (path === "/camera") {
+      cameras.handleUpgrade(req, socket, head, (ws) => {
+        accept(relay, ws);
+      });
+      return;
+    }
+    if (path === "/markers") {
+      markers.handleUpgrade(req, socket, head, (ws) => {
+        acceptMarkers(relay, ws);
+      });
+      return;
+    }
+    if (destroyOther) socket.destroy();
+  });
+}
+
+function lanAddresses(): string[] {
+  try {
+    const addresses: string[] = [];
+    for (const entries of Object.values(networkInterfaces())) {
+      for (const entry of entries ?? []) {
+        if (isIpv4(entry.family) && !entry.internal) addresses.push(entry.address);
+      }
+    }
+    return addresses;
+  } catch {
+    return [];
+  }
+}
+
+function isIpv4(family: string | number): boolean {
+  return family === "IPv4" || family === 4;
+}
+
+function localCertificate(addresses: string[]): { key: Buffer; cert: Buffer } | null {
+  const directory = mkdtempSync(join(tmpdir(), "xrk-cert-"));
+  const keyPath = join(directory, "key.pem");
+  const certPath = join(directory, "cert.pem");
+  const names = ["DNS:localhost", "IP:127.0.0.1", ...addresses.map((address) => `IP:${address}`)];
+  const result = spawnSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-sha256",
+      "-days",
+      "14",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-subj",
+      "/CN=xrkinescope",
+      "-addext",
+      `subjectAltName=${names.join(",")}`,
+    ],
+    { stdio: "ignore" },
+  );
+  if (result.status !== 0) return null;
+  return { key: readFileSync(keyPath), cert: readFileSync(certPath) };
+}
+
+function toBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
+  return Buffer.concat(data);
+}
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer | string) => {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  res.end(text);
+}
+
+function pathname(url: string | undefined): string {
+  const raw = url ?? "/";
+  const queryAt = raw.indexOf("?");
+  return queryAt === -1 ? raw : raw.slice(0, queryAt);
+}
+
+function headerValue(value: string | string[] | undefined): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value[0] ?? "";
+  return "";
+}
+
+function clipExtension(contentType: string): string {
+  const base = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (base === "video/webm") return "webm";
+  if (base === "video/mp4") return "mp4";
+  if (base === "video/quicktime") return "mov";
+  if (base === "video/ogg") return "ogv";
+  return "bin";
+}
+
+function isEnoent(error: unknown): boolean {
+  return isRecord(error) && error.code === "ENOENT";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

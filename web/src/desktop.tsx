@@ -1,0 +1,766 @@
+import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  MIN_ANCHORS,
+  bitmapPoint,
+  ringBox,
+  initialPhase,
+  originAxes,
+  parseCloud,
+  parseExtrinsic,
+  project,
+  reduceAnchors,
+  scaledLens,
+  serializeExtrinsic,
+  pairOffset,
+  solveCameraPose,
+  type Extrinsic,
+  type Anchor,
+  type Lens,
+  type Marker,
+  type Phase,
+  type Pixel,
+  type RgbaImage,
+  type Rigid,
+} from "./anchors";
+import { parseNote, type CaptureCommand } from "./control";
+import { undistortImageData } from "./detect";
+import { parseCalibrationCache, type CalibrationCache } from "./session";
+import "./styles.css";
+
+const RING_MIN = 4;
+const RING_MAX = 240;
+const RING_STEP = 2;
+
+type Freeze = {
+  image: RgbaImage;
+  markers: readonly Marker[];
+};
+
+function DesktopApp() {
+  const [frame, setFrame] = useState<ArrayBuffer | null>(null);
+  const [bitmap, setBitmap] = useState<RgbaImage | null>(null);
+  const [cache, setCache] = useState<CalibrationCache | null>(null);
+  const [cacheReady, setCacheReady] = useState(false);
+  const [markers, setMarkers] = useState<readonly Marker[]>([]);
+  const [freeze, setFreeze] = useState<Freeze | null>(null);
+  const [extrinsic, setExtrinsic] = useState<Extrinsic | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [phoneUrls, setPhoneUrls] = useState<string[]>([]);
+  const [recording, setRecording] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [phase, dispatch] = useReducer(reduceAnchors, initialPhase);
+  const [radius, setRadius] = useState(24);
+  const [aim, setAim] = useState<Pixel | null>(null);
+  const [attempt, setAttempt] = useState<Rigid | null>(null);
+  const [layout, setLayout] = useState(0);
+  const pictureRef = useRef<HTMLCanvasElement | null>(null);
+  const linkRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/host");
+        if (!res.ok) return;
+        const urls = phoneUrlsFrom(await readJson(res));
+        if (!cancelled) setPhoneUrls(urls);
+      } catch {
+        // The picture can still arrive on the socket.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/calibration");
+        const loaded = res.ok ? cacheFrom(await readJson(res)) : null;
+        if (cancelled) return;
+        setCache(loaded);
+        setCacheReady(true);
+      } catch {
+        if (cancelled) return;
+        setCache(null);
+        setCacheReady(true);
+      }
+    })();
+    void (async () => {
+      try {
+        const res = await fetch("/api/extrinsic");
+        if (!res.ok || cancelled) return;
+        const loaded = extrinsicFrom(await readJson(res));
+        if (!cancelled) setExtrinsic(loaded);
+      } catch {
+        // A pose can still be solved in this session.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let socket: WebSocket | null = null;
+    let retry = 0;
+    const connect = () => {
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${protocol}//${location.host}/camera`);
+      socket = ws;
+      linkRef.current = ws;
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ role: "desktop" }));
+      };
+      ws.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          setFrame(event.data);
+          return;
+        }
+        if (typeof event.data !== "string") return;
+        const note = parseNote(event.data);
+        if (!note) return;
+        if (typeof note.status === "string") setStatus(note.status);
+        if (typeof note.recording === "boolean") setRecording(note.recording);
+      };
+      ws.onclose = () => {
+        if (!alive || socket !== ws) return;
+        retry = window.setTimeout(connect, 500);
+      };
+    };
+    connect();
+    return () => {
+      alive = false;
+      window.clearTimeout(retry);
+      if (linkRef.current === socket) linkRef.current = null;
+      socket?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let socket: WebSocket | null = null;
+    let retry = 0;
+    const connect = () => {
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${protocol}//${location.host}/markers`);
+      socket = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ role: "desktop" }));
+      };
+      ws.onmessage = (event) => {
+        if (typeof event.data !== "string") return;
+        let value: unknown;
+        try {
+          value = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        const cloud = parseCloud(value);
+        if (!cloud) return;
+        setMarkers(cloud);
+      };
+      ws.onclose = () => {
+        if (!alive || socket !== ws) return;
+        retry = window.setTimeout(connect, 500);
+      };
+    };
+    connect();
+    return () => {
+      alive = false;
+      window.clearTimeout(retry);
+      socket?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    const jpeg = frame;
+    if (!jpeg || !cacheReady) return undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await decodeJpeg(jpeg);
+        const image = cache ? await undistortImageData(raw, cache) : raw;
+        if (cancelled) return;
+        setBitmap({ width: image.width, height: image.height, rgba: new Uint8ClampedArray(image.data) });
+      } catch {
+        // Keep the picture already on screen.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [frame, cache, cacheReady]);
+
+  useEffect(() => {
+    const canvas = pictureRef.current;
+    const image = freeze?.image ?? bitmap;
+    if (!canvas || !image) return;
+    if (canvas.width !== image.width) canvas.width = image.width;
+    if (canvas.height !== image.height) canvas.height = image.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const scene = sceneFor(image, cache, extrinsic, freeze ? null : markers);
+    const failedBodies =
+      attempt && cache && freeze
+        ? rigidBodies(scaledLens(cache, image.width, image.height), attempt, freeze.markers)
+        : [];
+    drawPicture(
+      ctx,
+      image,
+      scene,
+      guessLinks(image, cache, attempt, phase),
+      failedBodies.length > 0 ? failedBodies : scene.bodies,
+    );
+  }, [bitmap, freeze, cache, extrinsic, markers, attempt, phase]);
+
+  useEffect(() => {
+    const onResize = () => setLayout((value) => value + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  function sendCommand(command: CaptureCommand) {
+    const ws = linkRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setStatus("The phone is not connected.");
+      return;
+    }
+    ws.send(JSON.stringify({ command }));
+  }
+
+  function spaceSync() {
+    if (!bitmap) return;
+    setFreeze({
+      image: { width: bitmap.width, height: bitmap.height, rgba: new Uint8ClampedArray(bitmap.rgba) },
+      markers: markers.map(copyMarker),
+    });
+    setAim(null);
+    setAttempt(null);
+    setActionNotice(null);
+    dispatch({ type: "reset" });
+  }
+
+  function cancelPairing() {
+    setFreeze(null);
+    setAim(null);
+    setAttempt(null);
+    setActionNotice(null);
+    dispatch({ type: "reset" });
+  }
+
+  function pointOnPicture(event: MouseEvent<HTMLCanvasElement>): Pixel | null {
+    if (!freeze || !cache || phase.kind !== "collecting") return null;
+    const canvas = pictureRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    return bitmapPoint(
+      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      freeze.image.width,
+      freeze.image.height,
+      event.clientX,
+      event.clientY,
+    );
+  }
+
+  function onPictureClick(event: MouseEvent<HTMLCanvasElement>) {
+    const point = pointOnPicture(event);
+    if (!point) return;
+    setAttempt(null);
+    setActionNotice(null);
+    dispatch({ type: "snap", pixel: point });
+  }
+
+  function onPictureMove(event: MouseEvent<HTMLCanvasElement>) {
+    setAim(pointOnPicture(event));
+  }
+
+  async function calibrate() {
+    if (!freeze || !cache || phase.kind !== "collecting" || phase.pending !== null || phase.anchors.length < MIN_ANCHORS) {
+      return;
+    }
+    const lens = scaledLens(cache, freeze.image.width, freeze.image.height);
+    const solved = solveCameraPose(lens, phase.anchors);
+    if (!solved) {
+      setAttempt(null);
+      setActionNotice("No camera pose fits these pairs.");
+      return;
+    }
+    if (solved.rms > 5) {
+      setAttempt(solved.pose);
+      setActionNotice(poseOffsetNotice(lens, solved.pose, solved.rms, phase.anchors));
+      return;
+    }
+    const savedAt = new Date().toISOString();
+    const width = freeze.image.width;
+    const height = freeze.image.height;
+    setExtrinsic({ pose: solved.pose, rms: solved.rms, width, height, savedAt });
+    setFreeze(null);
+    setAim(null);
+    setAttempt(null);
+    setActionNotice(null);
+    dispatch({ type: "solved", pose: solved.pose, rms: solved.rms });
+    try {
+      const res = await fetch("/api/extrinsic", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(serializeExtrinsic(solved.pose, solved.rms, width, height, savedAt)),
+      });
+      if (!res.ok) setActionNotice("Could not save the pose.");
+    } catch {
+      setActionNotice("Could not save the pose.");
+    }
+  }
+
+  const shown = freeze?.image ?? bitmap;
+  const shownMarkers = freeze && freeze.markers.length > 0 ? freeze.markers : markers;
+  const used = new Set(phase.anchors.map((anchor) => anchor.marker.id));
+  const canCalibrate =
+    freeze !== null &&
+    cache !== null &&
+    phase.kind === "collecting" &&
+    phase.pending === null &&
+    phase.anchors.length >= MIN_ANCHORS;
+  const sizeMismatch =
+    extrinsic !== null && shown !== null && (extrinsic.width !== shown.width || extrinsic.height !== shown.height);
+  const clickable = freeze !== null && cache !== null && phase.kind === "collecting";
+
+  useEffect(() => {
+    if (!clickable) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']")) return;
+      const shrink = event.code === "BracketLeft";
+      const grow = event.code === "BracketRight";
+      if (!shrink && !grow) return;
+      event.preventDefault();
+      setRadius((current) => Math.min(RING_MAX, Math.max(RING_MIN, current + (grow ? RING_STEP : -RING_STEP))));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clickable]);
+
+  const rings = markerRings(clickable ? pictureRef.current : null, freeze, phase, aim, radius, layout);
+
+  return (
+    <div className="console">
+      <div className="stage">
+        {shown ? (
+          <canvas
+            ref={pictureRef}
+            className={clickable ? "fill aim" : "fill"}
+            aria-label="Phone picture"
+            onClick={clickable ? onPictureClick : undefined}
+            onMouseMove={clickable ? onPictureMove : undefined}
+            onMouseLeave={clickable ? () => setAim(null) : undefined}
+          />
+        ) : null}
+        {rings.map((ring) => (
+          <div
+            key={ring.key}
+            className="reticle"
+            style={{ left: ring.left, top: ring.top, width: ring.size, height: ring.size, borderColor: ring.color }}
+            aria-hidden="true"
+          />
+        ))}
+        {shown ? null : (
+          <div className="wait">
+            {phoneUrls.length > 0 ? (
+              phoneUrls.map((url) => <p key={url}>{url}</p>)
+            ) : (
+              <p>Waiting for the phone picture.</p>
+            )}
+          </div>
+        )}
+        <div className="bar">
+          <button type="button" onClick={() => sendCommand("photo")}>
+            Take image
+          </button>
+          <button type="button" onClick={() => sendCommand("record")}>
+            {recording ? "Stop" : "Record"}
+          </button>
+          {status ? <p className="status">{status}</p> : null}
+        </div>
+      </div>
+      <aside className="aside" aria-label="Markers">
+        <div className="actions">
+          <button type="button" onClick={spaceSync} disabled={bitmap === null}>
+            Space sync
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActionNotice(null);
+              setAttempt(null);
+              dispatch({ type: "undo" });
+            }}
+            disabled={freeze === null}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActionNotice(null);
+              setAttempt(null);
+              dispatch({ type: "reset" });
+            }}
+            disabled={freeze === null}
+          >
+            Reset
+          </button>
+          <button type="button" onClick={cancelPairing} disabled={freeze === null}>
+            Cancel
+          </button>
+          <button type="button" onClick={() => void calibrate()} disabled={!canCalibrate}>
+            Calibrate
+          </button>
+        </div>
+        <p className="count">Anchors {phase.anchors.length}</p>
+        {clickable ? <p className="count">Radius {radius}</p> : null}
+        {cacheReady && cache === null && shown ? <p className="status">No calibration yet.</p> : null}
+        {sizeMismatch ? <p className="status">Saved pose is for a different image size.</p> : null}
+        {phase.kind === "collecting" && phase.notice ? <p className="status">{phase.notice}</p> : null}
+        {actionNotice ? <p className="status">{actionNotice}</p> : null}
+        <p className="count">Markers in millimeters</p>
+        {shownMarkers.length === 0 ? <p className="status">No markers to select.</p> : null}
+        <ul className="markers">
+          {shownMarkers.map((marker) => (
+            <li key={marker.id}>
+              <button
+                type="button"
+                className="marker"
+                disabled={freeze === null || phase.kind !== "collecting" || used.has(marker.id)}
+                onClick={() => {
+                  setActionNotice(null);
+                  setAttempt(null);
+                  dispatch({ type: "pick", marker });
+                }}
+              >
+                <span>{marker.id}</span>
+                {" "}
+                <span>{millimeters(marker.position)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </aside>
+    </div>
+  );
+}
+
+const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
+
+const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
+
+function sceneFor(
+  image: RgbaImage | null,
+  cache: CalibrationCache | null,
+  extrinsic: Extrinsic | null,
+  markers: readonly Marker[] | null,
+): { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[] } {
+  if (!image || !cache || !extrinsic || extrinsic.width !== image.width || extrinsic.height !== image.height) {
+    return { dots: [], axes: null, bodies: [] };
+  }
+  const lens = scaledLens(cache, image.width, image.height);
+  const dots: Pixel[] = [];
+  if (markers) {
+    for (const marker of markers) {
+      if (rigidBodyName(marker.id)) continue;
+      const pixel = project(lens, extrinsic.pose, marker.position);
+      if (pixel) dots.push(pixel);
+    }
+  }
+  return { dots, axes: originAxes(lens, extrinsic.pose), bodies: markers ? rigidBodies(lens, extrinsic.pose, markers) : [] };
+}
+
+type BodyMark = { readonly name: string; readonly dots: readonly Pixel[] };
+
+function rigidBodyName(id: string): string | null {
+  const split = id.indexOf(":");
+  if (split <= 0) return null;
+  const name = id.slice(0, split);
+  if (name === "unlabeled") return null;
+  return name;
+}
+
+function rigidBodies(lens: Lens, pose: Rigid, markers: readonly Marker[]): BodyMark[] {
+  const groups = new Map<string, Pixel[]>();
+  for (const marker of markers) {
+    const name = rigidBodyName(marker.id);
+    if (!name) continue;
+    const pixel = project(lens, pose, marker.position);
+    if (!pixel) continue;
+    const dots = groups.get(name);
+    if (dots) dots.push(pixel);
+    else groups.set(name, [pixel]);
+  }
+  const bodies: BodyMark[] = [];
+  for (const [name, dots] of groups) bodies.push({ name, dots });
+  return bodies;
+}
+
+function drawPicture(
+  ctx: CanvasRenderingContext2D,
+  image: RgbaImage,
+  scene: { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[] },
+  links: readonly { id: string; from: Pixel; to: Pixel }[],
+  bodies: readonly BodyMark[],
+) {
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(image.rgba), image.width, image.height), 0, 0);
+  for (const pixel of scene.dots) fillDot(ctx, pixel);
+  drawBodies(ctx, image, bodies);
+  drawGuess(ctx, image, links);
+  if (!scene.axes || scene.axes.arrows.length === 0) return;
+  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
+  const line = 2.5 * px;
+  ctx.beginPath();
+  ctx.fillStyle = "#ffffff";
+  ctx.arc(scene.axes.origin.u, scene.axes.origin.v, 3 * px, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.font = `${14 * px}px sans-serif`;
+  for (const arrow of scene.axes.arrows) {
+    const color = AXIS_COLOR[arrow.name];
+    strokeArrow(ctx, color, scene.axes.origin, arrow.tip, line);
+    const angle = Math.atan2(arrow.tip.v - scene.axes.origin.v, arrow.tip.u - scene.axes.origin.u);
+    ctx.fillStyle = color;
+    ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
+  }
+}
+
+function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: readonly BodyMark[]) {
+  if (bodies.length === 0) return;
+  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2 * px;
+  ctx.font = `${14 * px}px sans-serif`;
+  for (let index = 0; index < bodies.length; index += 1) {
+    const body = bodies[index];
+    if (!body || body.dots.length === 0) continue;
+    const color = BODY_COLOR[index % BODY_COLOR.length] ?? "#6ab7ff";
+    let u = 0;
+    let v = 0;
+    for (const dot of body.dots) {
+      u += dot.u;
+      v += dot.v;
+    }
+    u /= body.dots.length;
+    v /= body.dots.length;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (const dot of body.dots) {
+      ctx.moveTo(u, v);
+      ctx.lineTo(dot.u, dot.v);
+    }
+    ctx.stroke();
+    for (const dot of body.dots) {
+      ctx.beginPath();
+      ctx.arc(dot.u, dot.v, 4 * px, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillText(body.name, u + 8 * px, v - 8 * px);
+  }
+}
+
+function guessLinks(
+  image: RgbaImage,
+  cache: CalibrationCache | null,
+  pose: Rigid | null,
+  phase: Phase,
+): readonly { id: string; from: Pixel; to: Pixel }[] {
+  if (!cache || !pose || phase.kind !== "collecting") return [];
+  const lens = scaledLens(cache, image.width, image.height);
+  const links: { id: string; from: Pixel; to: Pixel }[] = [];
+  for (const anchor of phase.anchors) {
+    const to = project(lens, pose, anchor.marker.position);
+    if (to) links.push({ id: anchor.marker.id, from: anchor.pixel, to });
+  }
+  return links;
+}
+
+function drawGuess(
+  ctx: CanvasRenderingContext2D,
+  image: RgbaImage,
+  links: readonly { id: string; from: Pixel; to: Pixel }[],
+) {
+  if (links.length === 0) return;
+  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "#ff9a3c";
+  ctx.fillStyle = "#ff9a3c";
+  ctx.lineWidth = 2 * px;
+  ctx.font = `${13 * px}px sans-serif`;
+  for (const link of links) {
+    ctx.beginPath();
+    ctx.moveTo(link.from.u, link.from.v);
+    ctx.lineTo(link.to.u, link.to.v);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(link.to.u, link.to.v, 5 * px, 0, Math.PI * 2);
+    ctx.fill();
+    const dx = link.to.u - link.from.u;
+    const dy = link.to.v - link.from.v;
+    const span = Math.hypot(dx, dy) || 1;
+    ctx.fillText(link.id, link.to.u + (dx / span) * 12 * px, link.to.v + (dy / span) * 12 * px);
+  }
+}
+
+function strokeArrow(ctx: CanvasRenderingContext2D, color: string, from: Pixel, to: Pixel, line: number) {
+  const angle = Math.atan2(to.v - from.v, to.u - from.u);
+  const head = line * 6;
+  ctx.lineWidth = line;
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(from.u, from.v);
+  ctx.lineTo(to.u, to.v);
+  ctx.moveTo(to.u, to.v);
+  ctx.lineTo(to.u - head * Math.cos(angle - 0.45), to.v - head * Math.sin(angle - 0.45));
+  ctx.moveTo(to.u, to.v);
+  ctx.lineTo(to.u - head * Math.cos(angle + 0.45), to.v - head * Math.sin(angle + 0.45));
+  ctx.stroke();
+}
+
+function shownScale(canvas: HTMLCanvasElement, width: number, height: number): number {
+  const rect = canvas.getBoundingClientRect();
+  const scale = Math.min(rect.width / width, rect.height / height);
+  return scale > 0 && Number.isFinite(scale) ? scale : 1;
+}
+
+function markerRings(
+  canvas: HTMLCanvasElement | null,
+  freeze: Freeze | null,
+  phase: Phase,
+  aim: Pixel | null,
+  radius: number,
+  layout: number,
+): { key: string; left: number; top: number; size: number; color: string }[] {
+  if (!canvas || !freeze || !Number.isFinite(layout)) return [];
+  const placed: { key: string; pixel: Pixel; color: string }[] = [];
+  if (aim) placed.push({ key: "aim", pixel: aim, color: "#f4f4f6" });
+  for (const [index, anchor] of phase.anchors.entries()) {
+    placed.push({ key: `anchor-${index}`, pixel: anchor.pixel, color: "#3ddc84" });
+  }
+  if (phase.kind === "collecting" && phase.pending) placed.push({ key: "pending", pixel: phase.pending, color: "#f0c14a" });
+  const rings: { key: string; left: number; top: number; size: number; color: string }[] = [];
+  for (const ring of placed) {
+    const box = placeReticle(canvas, freeze.image.width, freeze.image.height, ring.pixel, radius);
+    if (box) rings.push({ key: ring.key, ...box, color: ring.color });
+  }
+  return rings;
+}
+
+function placeReticle(
+  canvas: HTMLCanvasElement,
+  imageWidth: number,
+  imageHeight: number,
+  pixel: Pixel,
+  radius: number,
+): { left: number; top: number; size: number } | null {
+  const stage = canvas.parentElement;
+  if (!stage) return null;
+  const canvasRect = canvas.getBoundingClientRect();
+  const stageRect = stage.getBoundingClientRect();
+  const box = ringBox(
+    { left: canvasRect.left, top: canvasRect.top, width: canvasRect.width, height: canvasRect.height },
+    { left: stageRect.left, top: stageRect.top },
+    imageWidth,
+    imageHeight,
+    pixel,
+    radius,
+  );
+  if (!box) return null;
+  return { left: box.left, top: box.top, size: Math.max(box.size, 1) };
+}
+
+function fillDot(ctx: CanvasRenderingContext2D, pixel: Pixel) {
+  ctx.beginPath();
+  ctx.fillStyle = "#eceae4";
+  ctx.arc(pixel.u, pixel.v, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function copyMarker(marker: Marker): Marker {
+  const position: Marker["position"] = [marker.position[0], marker.position[1], marker.position[2]];
+  return { id: marker.id, position };
+}
+
+function poseOffsetNotice(lens: Lens, pose: Rigid, rms: number, anchors: readonly Anchor[]): string {
+  const offsets = pairOffset(lens, pose, anchors);
+  let worstId = "";
+  let worst = -1;
+  let behind = "";
+  for (const row of offsets) {
+    if (row.pixels === null) {
+      behind = row.id;
+      continue;
+    }
+    if (row.pixels > worst) {
+      worst = row.pixels;
+      worstId = row.id;
+    }
+  }
+  const distance = `Off by ${rms.toFixed(1)} px.`;
+  const where = " Colored figures are the Motive rigid bodies. Orange lines run from your clicks to that pose.";
+  if (behind) return `${distance} ${behind} is behind the camera.${where} It has to be within 5.`;
+  if (worstId) return `${distance} Worst is ${worstId} at ${worst.toFixed(1)} px.${where} It has to be within 5.`;
+  return `${distance}${where} It has to be within 5.`;
+}
+
+function millimeters(position: Marker["position"]): string {
+  return `${Math.round(position[0] * 1000)} ${Math.round(position[1] * 1000)} ${Math.round(position[2] * 1000)}`;
+}
+
+async function decodeJpeg(jpeg: ArrayBuffer): Promise<ImageData> {
+  const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Could not read the frame.");
+    ctx.drawImage(bitmap, 0, 0);
+    return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const value: unknown = await res.json();
+  return value;
+}
+
+function cacheFrom(value: unknown): CalibrationCache | null {
+  if (!isRecord(value)) return null;
+  return parseCalibrationCache(value.cache);
+}
+
+function extrinsicFrom(value: unknown): Extrinsic | null {
+  if (!isRecord(value)) return null;
+  return parseExtrinsic(value.extrinsic);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function phoneUrlsFrom(value: unknown): string[] {
+  if (!isRecord(value) || !Array.isArray(value.addresses) || typeof value.httpsPort !== "number") return [];
+  const urls: string[] = [];
+  for (const address of value.addresses) {
+    if (typeof address === "string" && address.length > 0) urls.push(`https://${address}:${value.httpsPort}/`);
+  }
+  return urls;
+}
+
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<DesktopApp />);
