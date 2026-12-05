@@ -5,6 +5,7 @@ import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewD
 import { phoneReconnectMs } from "./link";
 import { parseCommand } from "./control";
 import { formatMotion, motionSample } from "./motion";
+import { debugFigures, projectSent, type SentDraw } from "./scene";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
   DEFAULT_BOARD,
@@ -19,6 +20,7 @@ import {
 } from "./session";
 import "./styles.css";
 
+type Glance = "off" | "imu" | "items";
 type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
 type FrameStamp = { mediaTime: number; date: number };
@@ -60,16 +62,20 @@ function PhoneApp() {
   const [loadSettled, setLoadSettled] = useState(false);
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
+  const [glance, setGlance] = useState<Glance>("off");
   const [motion, setMotion] = useState<string | null>(null);
+  const itemsRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
-    visible: false,
+    glance: "off" as Glance,
     listening: false,
     count: 0,
     lastPaint: 0,
     flush: 0,
     lastTap: 0,
+    sent: "",
     lines: "Listening. No motion samples yet.",
     addListener: () => {},
+    publish: () => {},
   });
   const sessionKind = useRef(session.kind);
   sessionKind.current = session.kind;
@@ -79,8 +85,13 @@ function PhoneApp() {
     const paint = () => {
       state.flush = 0;
       state.lastPaint = performance.now();
-      if (state.visible) setMotion(state.lines);
+      if (state.glance === "imu") setMotion(state.lines);
+      const ws = linkRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || state.lines === state.sent) return;
+      state.sent = state.lines;
+      ws.send(JSON.stringify({ motion: state.lines }));
     };
+    state.publish = paint;
     const onEvent = (event: DeviceMotionEvent) => {
       state.count += 1;
       state.lines = formatMotion(motionSample(event), state.count);
@@ -277,6 +288,24 @@ function PhoneApp() {
       cancelled = true;
     };
   }, [review, session]);
+
+  useEffect(() => {
+    if (glance !== "items") return undefined;
+    const video = videoRef.current;
+    const canvas = itemsRef.current;
+    if (!video || !canvas) return undefined;
+    const paint = () => {
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (width === 0 || height === 0) return;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      paintDebug(canvas);
+    };
+    paint();
+    video.addEventListener("resize", paint);
+    return () => video.removeEventListener("resize", paint);
+  }, [glance]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -598,20 +627,22 @@ function PhoneApp() {
 
   const draftId = parseCameraId(cameraName);
 
-  // shortcut: two taps within 400 ms. iOS often skips dblclick on a playing video; switch back if it starts emitting one.
+  // shortcut: two taps within 400 ms cycle motion, debug figures, then clear. iOS often skips dblclick on a playing video.
   function onPictureClick(event: ReactMouseEvent) {
     if (!playing) return;
     const target = event.target;
     if (target instanceof Element && target.closest(".bar, .name, button, input, select, label")) return;
     const state = motionRef.current;
     const now = performance.now();
-    if (now - state.lastTap > 400) {
+    if (state.lastTap === 0 || now - state.lastTap > 400) {
       state.lastTap = now;
       return;
     }
     state.lastTap = 0;
-    state.visible = !state.visible;
-    if (!state.visible) {
+    const next: Glance = state.glance === "off" ? "imu" : state.glance === "imu" ? "items" : "off";
+    state.glance = next;
+    setGlance(next);
+    if (next !== "imu") {
       setMotion(null);
       return;
     }
@@ -628,15 +659,15 @@ function PhoneApp() {
         const result = await request();
         if (result !== "granted") {
           state.lines = "Motion permission denied.";
-          if (state.visible) setMotion(state.lines);
+          state.publish();
           return;
         }
       }
       state.addListener();
-      if (state.visible) setMotion(state.lines);
+      state.publish();
     } catch (caught) {
       state.lines = `Motion permission failed: ${errorText(caught)}`;
-      if (state.visible) setMotion(state.lines);
+      state.publish();
     }
   }
 
@@ -698,6 +729,9 @@ function PhoneApp() {
       </form>
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
+      {glance === "items" ? (
+        <canvas ref={itemsRef} className="still" role="img" aria-label="Debug figures" style={{ pointerEvents: "none" }} />
+      ) : null}
       <div className="bar phone">
         {review ? (
           <>
@@ -940,6 +974,99 @@ function calibrationUrl(camera: string): string {
 
 function captureUrl(kind: "photos" | "clips", camera: string): string {
   return `/api/${kind}?camera=${encodeURIComponent(camera)}`;
+}
+
+const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
+
+function paintDebug(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx || canvas.width === 0 || canvas.height === 0) return;
+  const focal = Math.max(canvas.width, canvas.height);
+  const sent = projectSent(
+    { fx: focal, fy: focal, cx: canvas.width / 2, cy: canvas.height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 },
+    { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] },
+    debugFigures(),
+    { bodies: true, external: true },
+  );
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const rect = canvas.getBoundingClientRect();
+  const shown = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+  const px = 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.font = `${14 * px}px sans-serif`;
+  for (const fin of sent.fins) fillRibbon(ctx, fin.ribbon, DEBUG_AXIS[fin.name]);
+  ctx.strokeStyle = "#e6e6e6";
+  ctx.lineWidth = 2.5 * px;
+  for (const points of sent.lines) {
+    tracePixels(ctx, points, false);
+    ctx.stroke();
+  }
+  for (const fin of sent.fins) {
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = px;
+    tracePixels(ctx, fin.ribbon, true);
+    ctx.stroke();
+    ctx.strokeStyle = DEBUG_AXIS[fin.name];
+    ctx.lineWidth = 2 * px;
+    ctx.beginPath();
+    for (const rib of fin.ribs) {
+      ctx.moveTo(rib.origin.u, rib.origin.v);
+      ctx.lineTo(rib.tip.u, rib.tip.v);
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#eceae4";
+  for (const pixel of sent.dots) {
+    ctx.beginPath();
+    ctx.arc(pixel.u, pixel.v, 4 * px, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const triad of sent.triads) {
+    for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, 2.5 * px);
+    ctx.fillStyle = "#f4f4f6";
+    ctx.fillText(triad.name, triad.origin.u + 8 * px, triad.origin.v - 8 * px);
+  }
+}
+
+function fillRibbon(ctx: CanvasRenderingContext2D, points: SentDraw["dots"], color: string) {
+  if (points.length < 3) return;
+  tracePixels(ctx, points, true);
+  ctx.save();
+  ctx.globalAlpha = 0.3;
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
+function tracePixels(ctx: CanvasRenderingContext2D, points: readonly { u: number; v: number }[], close: boolean) {
+  const first = points[0];
+  if (!first) return;
+  ctx.beginPath();
+  ctx.moveTo(first.u, first.v);
+  for (const point of points.slice(1)) ctx.lineTo(point.u, point.v);
+  if (close) ctx.closePath();
+}
+
+function strokeDebugArrow(
+  ctx: CanvasRenderingContext2D,
+  color: string,
+  from: { u: number; v: number },
+  to: { u: number; v: number },
+  line: number,
+) {
+  const angle = Math.atan2(to.v - from.v, to.u - from.u);
+  const head = line * 6;
+  ctx.lineWidth = line;
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(from.u, from.v);
+  ctx.lineTo(to.u, to.v);
+  ctx.moveTo(to.u, to.v);
+  ctx.lineTo(to.u - head * Math.cos(angle - 0.45), to.v - head * Math.sin(angle - 0.45));
+  ctx.moveTo(to.u, to.v);
+  ctx.lineTo(to.u - head * Math.cos(angle + 0.45), to.v - head * Math.sin(angle + 0.45));
+  ctx.stroke();
 }
 
 const root = document.getElementById("root");

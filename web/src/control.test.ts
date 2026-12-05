@@ -29,6 +29,10 @@ it("forwards a phone capture note to the desktop", () => {
   });
   expect(textRoute("desktop", JSON.stringify({ status: "Saved." }))).toEqual({ kind: "drop" });
   expect(textRoute("phone", "nope")).toEqual({ kind: "drop" });
+  expect(textRoute("phone", JSON.stringify({ motion: "samples 1" }))).toEqual({
+    kind: "note",
+    note: { motion: "samples 1" },
+  });
   expect(
     textRoute("phone", JSON.stringify({ recording: true, date: 10, takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f" })),
   ).toEqual({

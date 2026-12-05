@@ -10,6 +10,7 @@ export type CaptureNote = {
   date?: number;
   takeId?: string;
   camera?: string;
+  motion?: string;
 };
 
 export type TextRoute =
@@ -70,7 +71,8 @@ export function parseNote(text: string): CaptureNote | null {
     if (!camera) return null;
     note.camera = camera;
   }
-  if (note.status === undefined && note.recording === undefined) return null;
+  if (typeof value.motion === "string" && value.motion.length > 0 && value.motion.length <= 500) note.motion = value.motion;
+  if (note.status === undefined && note.recording === undefined && note.motion === undefined) return null;
   return note;
 }
 

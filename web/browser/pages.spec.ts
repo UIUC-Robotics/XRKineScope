@@ -131,6 +131,22 @@ test.describe("phone motion", () => {
     await page.waitForTimeout(450);
     await picture.dblclick({ position: spot });
     await expect(lines).toHaveCount(0);
+    const figures = page.getByRole("img", { name: "Debug figures" });
+    await expect(figures).toBeVisible();
+    await expect.poll(() =>
+      figures.evaluate((node) => {
+        const canvas = node as HTMLCanvasElement;
+        const ctx = canvas.getContext("2d");
+        if (!ctx || canvas.width < 2) return 0;
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let ink = 0;
+        for (let index = 3; index < data.length; index += 16) if (data[index]! > 20) ink += 1;
+        return ink;
+      }),
+    ).toBeGreaterThan(10);
+    await page.waitForTimeout(450);
+    await picture.dblclick({ position: spot });
+    await expect(figures).toHaveCount(0);
   });
 });
 
@@ -177,6 +193,30 @@ test("a connected phone shows on the desktop and takes the shutter from there", 
   await expect(page.getByText("Markers in millimeters")).toHaveCount(0);
   await page.getByRole("button", { name: "Take image" }).click();
   await expect(phone.getByText("No calibration yet.")).toBeVisible();
+  await phone.close();
+});
+
+test("double-tapping the desktop picture cycles motion, figures, then clear", async ({ page, context }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await openPhone(phone, "lab-cam");
+  await page.goto("/");
+  const picture = page.getByLabel("Phone picture");
+  await expect(picture).toBeVisible();
+  const spot = { x: 80, y: 200 };
+  await picture.click({ position: spot });
+  await page.waitForTimeout(450);
+  await picture.dblclick({ position: spot });
+  await expect(page.getByText("No motion from the phone.")).toBeVisible();
+  await expect(page.getByText("Phone motion")).toBeVisible();
+  await page.waitForTimeout(450);
+  await picture.dblclick({ position: spot });
+  await expect(page.getByText("Debug figures")).toBeVisible();
+  await expect(page.getByText("No motion from the phone.")).toHaveCount(0);
+  await page.waitForTimeout(450);
+  await picture.dblclick({ position: spot });
+  await expect(page.getByText("Debug figures")).toHaveCount(0);
+  await expect(page.getByText("Phone motion")).toHaveCount(0);
   await phone.close();
 });
 

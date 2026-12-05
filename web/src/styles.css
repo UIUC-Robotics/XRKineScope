@@ -283,6 +283,14 @@ button:disabled {
   min-width: 0;
 }
 
+.stage > .motion {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  left: 16px;
+  max-width: calc(100% - 32px);
+}
+
 .fill.aim {
   cursor: crosshair;
 }
