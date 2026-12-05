@@ -1,8 +1,97 @@
 # XRKineScope
 
-The phone page lives in `camera-check/`. The calibration math lives in `core/`. Open the page, use a camera, see three calibrated points, read motion samples, and save a PNG. `PRD.md` is the product specification.
+The main page is the Vite app in `web/`. `camera-check/` is the earlier phone check. The calibration math lives in `core/`. `PRD.md` is the product specification.
 
-You need Node.js and `openssl`. Run the commands from the repository root.
+You need Node.js and `openssl`. Drawing marker samples onto a clip also needs `ffmpeg`. Run the commands from the repository root.
+
+## Open the main page
+
+From the repository root, install dependencies and start both pages.
+
+```
+npm install
+npm run dev
+```
+
+On this Mac, open the printed `http://127.0.0.1:8731` address. That page shows the phone picture.
+
+On the iPhone, open the printed `https` address on port 8732. The phone and the Mac must be on the same Wi-Fi. Safari warns that the certificate is not private. Tap Show Details, then visit the website.
+
+The phone page has the camera and the calibration controls. Tap **Use camera** and allow the camera. The page asks for the largest frame the phone will give, preferring the same shape as the saved lens. A different shape needs a new calibration before a still or a clip will save. Tap **Take image** to save a still in the `captures` folder at the repository root. Tap **Record**, then **Stop**, to save a clip there. The clip is the camera video at the camera frame rate. Marker samples from that take are saved beside it and drawn onto `clip-<time>-data.mp4` when a pose is saved. A still is straightened with the saved lens. Without a calibration file, neither is saved. The Mac page has the same **Take image** and **Record** buttons. They ask the phone to capture.
+
+Leave the checkerboard in place and carry the phone. The board is 9 by 6 inner corners and 25 mm squares. Tap **Calibration**. The camera buttons go away, and the choices are **Collect**, **Undo**, **Reset**, and **Complete**.
+
+Hold the phone at one angle and tap **Collect**. The page freezes that frame and looks for every inner corner. Tap **Confirm** to keep the view, or **Retake** to drop it. You return to **Collect**, **Undo**, **Reset**, and **Complete**. **Undo** drops the last kept view. **Reset** drops all of them. A view that sits too close to one already kept is not added.
+
+Tap **Complete**. With at least 4 confirmed views, the page solves the lens and writes `web/calibration-cache.json`. The next run loads that file until a later calibration replaces it. Completing with fewer than 4 views leaves the previous file unchanged.
+
+## Pair anchors on the computer
+
+Leave the phone fixed. The computer picture is the phone frame with the saved lens removed. Open the printed http address. The page listens to Motive's NatNet multicast `239.255.42.99:1511` and lists those markers. The set named `all` is omitted because it repeats the others. Unlabeled markers are listed too.
+
+Click **Space sync** before you click the picture. The page freezes that frame and the marker list. If a pose is already saved for this frame size, the origin stays on the picture: red, green, and blue arrows, each 30 cm. Clicks outside that mode do nothing.
+
+Click a marker in the frozen picture. `[` and `]` change the ring radius. The click itself is the marker position. Then click the matching row in the list. A row already used stays disabled. Pair at least five markers. Click **Calibrate**. The page solves one camera pose, writes `web/extrinsic.json`, and draws the live cloud and the origin arrows on the live picture.
+
+**Undo** drops the pending click, or the last pair when no click is pending. **Reset** drops the pairs and the pending click and keeps the frozen frame. **Cancel** drops the pairs from this freeze and returns to the live picture. A pose already saved stays.
+
+## Phone pose
+
+**Calibrate** uses the saved lens and the pairs from the frozen frame. It solves the pose that takes a Motive point into the camera. \(X_w\) is that point in meters. \(X_c\) is the same point in the camera frame: x to the right, y down, z forward.
+
+$$
+X_c = R X_w + t
+$$
+
+\(R\) is 3×3 and \(t\) is 3×1. As one matrix the pose is the 3×4 block \([R\ t]\), or the 4×4
+
+$$
+T_{cw} = \begin{bmatrix} R & t \\ 0 & 1 \end{bmatrix}
+$$
+
+The pixel uses the 3×3 lens from the checkerboard. The frozen frame is already undistorted, so this step has no distortion term.
+
+$$
+K = \begin{bmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{bmatrix},
+\qquad
+s \begin{bmatrix} u \\ v \\ 1 \end{bmatrix} = K X_c
+$$
+
+\(s\) is the depth, the third entry of \(X_c\). The point is drawn when \(s > 0\).
+
+\(R\) and \(t\) are six numbers. Each paired marker adds the click \((u_i, v_i)\), which is two numbers. Three markers give six equations, and that count still leaves more than one pose. The page requires five markers: ten equations for the six unknowns. The fit keeps the pose when the clicks land within 5 pixels. The normal matrix of that fit is 6×6. The page writes the pose to `web/extrinsic.json`.
+
+A rigid body taped to the phone has its own origin. Motive reports that body in the world:
+
+$$
+T_{wb} = \begin{bmatrix} R_b & t_b \\ 0 & 1 \end{bmatrix}
+$$
+
+\(t_b\) is the body origin in Motive. \(R_b\) is the body axes. At the calibration instant the camera pose and this body pose are both known, so the offset from the body to the lens is
+
+$$
+T_{cb} = T_{cw} T_{wb}
+$$
+
+That 4×4 stays fixed. It holds the gap from the marker origin to the optical center, and the turn from the body axes onto the camera axes. When the phone moves, replace only the body pose:
+
+$$
+T_{cw}(t) = T_{cb}\, T_{wb}(t)^{-1}
+$$
+
+$$
+T_{wb}^{-1} = \begin{bmatrix} R_b^{\mathsf T} & -R_b^{\mathsf T} t_b \\ 0 & 1 \end{bmatrix}
+$$
+
+A Motive point then projects with the updated pose and the same lens:
+
+$$
+X_c(t) = T_{cw}(t) \begin{bmatrix} X_w \\ 1 \end{bmatrix},
+\qquad
+s \begin{bmatrix} u \\ v \\ 1 \end{bmatrix} = K X_c(t)
+$$
+
+The page stores the pose from the clicks. It does not yet read the phone's rigid body or apply \(T_{wb}(t)\). The body sample inside \(T_{cb}\) has to be the sample from the same moment as the clicks.
 
 ## Start the server
 
@@ -93,7 +182,7 @@ The default focal length is the image width, the principal point is the center, 
 
 To load a profile, choose a JSON file with `fx`, `fy`, `cx`, `cy`, optional `k1`, `k2`, `p1`, `p2`, `k3`, and an optional 16-number `pose`. The pose is `T_C_W`, row major. It maps a world point into the camera. A `camera` frame sample ignores that pose.
 
-This slice does not solve a checkerboard and it does not read Motive. OpenCV is not installed here, and the motion-capture machines are not part of this check. Use the focal length and the pose file to see whether an overlay sits on a real object. Anchor calibration and a checkerboard solve are still later.
+This check does not solve a checkerboard. The phone page does. This check does not read Motive. OpenCV is not installed here, and the motion-capture machines are not part of this check. Use the focal length and the pose file to see whether an overlay sits on a real object.
 
 ## Run core
 
