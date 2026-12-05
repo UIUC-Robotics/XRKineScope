@@ -1,0 +1,31 @@
+import { expect, it } from "vitest";
+import { textRoute } from "./control";
+
+it("forwards a desktop capture command to the phone", () => {
+  expect(textRoute(null, JSON.stringify({ role: "desktop" }))).toEqual({ kind: "join", role: "desktop" });
+  expect(textRoute("desktop", JSON.stringify({ command: "photo" }))).toEqual({
+    kind: "command",
+    command: "photo",
+  });
+  expect(textRoute("desktop", JSON.stringify({ command: "record" }))).toEqual({
+    kind: "command",
+    command: "record",
+  });
+  expect(textRoute(null, JSON.stringify({ command: "photo" }))).toEqual({ kind: "drop" });
+  expect(textRoute("phone", JSON.stringify({ command: "record" }))).toEqual({ kind: "drop" });
+});
+
+it("forwards a phone capture note to the desktop", () => {
+  expect(textRoute("phone", JSON.stringify({ status: "Saved.", recording: false }))).toEqual({
+    kind: "note",
+    note: { status: "Saved.", recording: false },
+  });
+  expect(textRoute("desktop", JSON.stringify({ status: "Saved." }))).toEqual({ kind: "drop" });
+  expect(textRoute("phone", "nope")).toEqual({ kind: "drop" });
+  expect(
+    textRoute("phone", JSON.stringify({ recording: true, date: 10, takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f" })),
+  ).toEqual({
+    kind: "note",
+    note: { recording: true, date: 10, takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f" },
+  });
+});

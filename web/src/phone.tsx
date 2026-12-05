@@ -1,0 +1,680 @@
+import { useEffect, useReducer, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { cameraRequests, frameFits, isPermissionError, recordBits, sameFrameShape } from "./camera";
+import { parseCommand } from "./control";
+import { detectBoard, solveLens, undistortImageData } from "./detect";
+import {
+  DEFAULT_BOARD,
+  initialSession,
+  parseCalibrationCache,
+  reduceSession,
+  type CalibrationCache,
+  type FrameHit,
+  type Point,
+  type Session,
+  type SessionEvent,
+} from "./session";
+import "./styles.css";
+
+const STREAM_MS = 125;
+
+type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
+type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
+type FrameStamp = { mediaTime: number; date: number };
+type TakeUpload = {
+  takeId: string;
+  startedDate: number;
+  width: number;
+  height: number;
+  frameRate: number | null;
+  frames: FrameStamp[];
+};
+
+function reduceApp(session: Session, event: AppEvent): Session {
+  if (event.type === "load-failed") {
+    if (session.kind !== "ready") return session;
+    return { kind: "ready", cache: null, notice: event.notice };
+  }
+  return reduceSession(session, event);
+}
+
+function PhoneApp() {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stillRef = useRef<HTMLCanvasElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const frameWatch = useRef<number | null>(null);
+  const linkRef = useRef<WebSocket | null>(null);
+  const commands = useRef<(command: "photo" | "record") => void>(() => undefined);
+  const [session, dispatch] = useReducer(reduceApp, initialSession);
+  const [playing, setPlaying] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [loadSettled, setLoadSettled] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const sessionKind = useRef(session.kind);
+  sessionKind.current = session.kind;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      const handle = frameWatch.current;
+      if (handle !== null && video && typeof video.cancelVideoFrameCallback === "function") {
+        video.cancelVideoFrameCallback(handle);
+      }
+      stopTracks(video);
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/calibration", { signal: controller.signal });
+        if (!res.ok) throw new Error("Could not load the saved calibration.");
+        const cache = cacheFromBody(await readJson(res));
+        if (!cancelled) dispatch({ type: "loaded", cache });
+      } catch {
+        if (!cancelled) dispatch({ type: "load-failed", notice: "Could not load the saved calibration." });
+      } finally {
+        window.clearTimeout(timer);
+        if (!cancelled) setLoadSettled(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!playing) return undefined;
+    let alive = true;
+    let sending = false;
+    let named = false;
+    let socket: WebSocket | null = null;
+    let retry = 0;
+
+    const connect = () => {
+      named = false;
+      const ws = new WebSocket(socketUrl());
+      socket = ws;
+      linkRef.current = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ role: "phone" }));
+        named = true;
+        const recorder = recorderRef.current;
+        ws.send(JSON.stringify({ recording: recorder !== null && recorder.state !== "inactive" }));
+      };
+      ws.onmessage = (event) => {
+        if (typeof event.data !== "string") return;
+        const command = parseCommand(event.data);
+        if (command) commands.current(command);
+      };
+      ws.onclose = () => {
+        if (!alive || socket !== ws) return;
+        retry = window.setTimeout(connect, 500);
+      };
+    };
+    connect();
+
+    const timer = window.setInterval(() => {
+      if (!alive || sending || document.hidden) return;
+      // Reading pixels for the desktop view hitches the phone. Leave it off while the encoder is running.
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== "inactive") return;
+      const ws = socket;
+      const video = videoRef.current;
+      if (!named || !ws || ws.readyState !== WebSocket.OPEN || !video || video.videoWidth === 0) return;
+      sending = true;
+      void captureJpeg(video, 0.7, 960)
+        .then((blob) => {
+          if (!blob || !alive || ws.readyState !== WebSocket.OPEN) return;
+          return blob.arrayBuffer().then((bytes) => {
+            if (alive && ws.readyState === WebSocket.OPEN) ws.send(bytes);
+          });
+        })
+        .finally(() => {
+          sending = false;
+        });
+    }, STREAM_MS);
+
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.clearTimeout(retry);
+      if (linkRef.current === socket) linkRef.current = null;
+      socket?.close();
+    };
+  }, [playing]);
+
+  useEffect(() => {
+    const canvas = stillRef.current;
+    if (!review || !canvas) return undefined;
+    let cancelled = false;
+    const cols = session.kind === "capturing" ? session.board.innerCols : 0;
+    const rows = session.kind === "capturing" ? session.board.innerRows : 0;
+    const corners = review.hit?.corners ?? null;
+    void createImageBitmap(new Blob([review.jpeg], { type: "image/jpeg" }))
+      .then((bitmap) => {
+        if (cancelled) {
+          bitmap.close();
+          return;
+        }
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        if (ctx && corners && corners.length === cols * rows) strokeGrid(ctx, corners, cols, rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [review, session]);
+
+  useEffect(() => {
+    if (session.kind !== "solving") return undefined;
+    const { views, board } = session;
+    let cancelled = false;
+    void solveLens(views, board)
+      .then(async (cache) => {
+        const res = await fetch("/api/calibration", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(cache),
+        });
+        if (!res.ok) throw new Error("Could not save the calibration.");
+        await res.arrayBuffer();
+        return cache;
+      })
+      .then((cache) => {
+        if (!cancelled) dispatch({ type: "saved", cache });
+      })
+      .catch((caught: unknown) => {
+        if (cancelled) return;
+        const notice = caught instanceof Error ? caught.message : "The lens did not solve.";
+        dispatch({ type: "solve-failed", notice });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  async function openCamera() {
+    setError(null);
+    const video = videoRef.current;
+    if (!video) return;
+    let lastError: unknown = null;
+    for (const request of cameraRequests) {
+      let stream: MediaStream;
+      try {
+        // shortcut: ideal 60 is dropped when that size has no 60 fps mode, pick a 60 fps size once the lens matches it.
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { ...request.video, frameRate: { ideal: 60 } },
+        });
+      } catch (caught) {
+        lastError = caught;
+        if (isPermissionError(caught)) {
+          setError(errorText(caught));
+          return;
+        }
+        continue;
+      }
+      stopTracks(video);
+      video.srcObject = stream;
+      video.muted = true;
+      try {
+        await video.play();
+      } catch (caught) {
+        stopStream(stream);
+        video.srcObject = null;
+        setError(errorText(caught));
+        return;
+      }
+      const size = await videoSize(video);
+      if (frameFits(size.width, size.height, request)) {
+        setPlaying(true);
+        if (size.width > 0 && size.height > 0) {
+          const fps = stream.getVideoTracks()[0]?.getSettings().frameRate;
+          const rate = typeof fps === "number" && fps > 0 ? ` at ${Math.round(fps)} fps` : "";
+          setStatus(`${size.width}×${size.height}${rate}`);
+        }
+        return;
+      }
+      stopStream(stream);
+      video.srcObject = null;
+    }
+    setError(errorText(lastError ?? "The camera request failed."));
+  }
+
+  async function takeImage() {
+    const video = videoRef.current;
+    const cache = session.cache;
+    if (!video || !cache) {
+      if (!cache) tell({ status: "No calibration yet." });
+      return;
+    }
+    if (!sameFrameShape(video.videoWidth, video.videoHeight, cache.width, cache.height)) {
+      tell({ status: "Calibrate again at this frame size." });
+      return;
+    }
+    const image = videoImage(video);
+    if (!image) {
+      tell({ status: "Could not save the image." });
+      return;
+    }
+    try {
+      const straight = await undistortImageData(image, cache);
+      const blob = await imageJpeg(straight, 0.92);
+      if (!blob) {
+        tell({ status: "Could not save the image." });
+        return;
+      }
+      const res = await fetch("/api/photos", {
+        method: "POST",
+        headers: { "content-type": "image/jpeg" },
+        body: blob,
+      });
+      tell({ status: res.ok ? "Saved." : "Could not save the image." });
+    } catch (caught) {
+      tell({ status: errorText(caught) });
+    }
+  }
+
+  async function toggleRecord() {
+    const current = recorderRef.current;
+    if (current && current.state !== "inactive") {
+      stopFrameWatch();
+      current.stop();
+      return;
+    }
+    const video = videoRef.current;
+    const cache = session.cache;
+    if (!video || !cache) {
+      if (!cache) tell({ status: "No calibration yet." });
+      return;
+    }
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (width === 0 || height === 0) return;
+    if (!sameFrameShape(width, height, cache.width, cache.height)) {
+      tell({ status: "Calibrate again at this frame size." });
+      return;
+    }
+    const stream = video.srcObject;
+    const track = stream instanceof MediaStream ? stream.getVideoTracks()[0] : undefined;
+    if (!track) {
+      tell({ status: "Could not record the camera." });
+      return;
+    }
+    const reported = track.getSettings().frameRate;
+    const frameRate = typeof reported === "number" && reported > 0 ? reported : null;
+    const stamps: FrameStamp[] = [];
+    const takeId = crypto.randomUUID();
+    const startedDate = Date.now();
+    let recorder: MediaRecorder;
+    try {
+      const recorded = new MediaStream([track]);
+      recorder = openRecorder(recorded, preferredMime(), recordBits(width, height, frameRate ?? 30));
+    } catch (caught) {
+      tell({ status: errorText(caught) });
+      return;
+    }
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      stopFrameWatch();
+      recorderRef.current = null;
+      tell({ recording: false });
+      const blob = new Blob(chunks, { type: recorder.mimeType || "application/octet-stream" });
+      void postClip(blob, { takeId, startedDate, width, height, frameRate, frames: stamps });
+    };
+    recorderRef.current = recorder;
+    try {
+      recorder.start();
+    } catch (caught) {
+      recorderRef.current = null;
+      tell({ status: errorText(caught) });
+      return;
+    }
+    watchFrames(video, stamps);
+    tell({ recording: true, date: startedDate, takeId });
+  }
+
+  function watchFrames(video: HTMLVideoElement, stamps: FrameStamp[]) {
+    if (typeof video.requestVideoFrameCallback !== "function") return;
+    const onFrame: VideoFrameRequestCallback = (_now, metadata) => {
+      if (recorderRef.current === null || recorderRef.current.state === "inactive") return;
+      stamps.push({ mediaTime: metadata.mediaTime, date: Date.now() });
+      frameWatch.current = video.requestVideoFrameCallback(onFrame);
+    };
+    frameWatch.current = video.requestVideoFrameCallback(onFrame);
+  }
+
+  function stopFrameWatch() {
+    const video = videoRef.current;
+    const handle = frameWatch.current;
+    if (handle !== null && video && typeof video.cancelVideoFrameCallback === "function") {
+      video.cancelVideoFrameCallback(handle);
+    }
+    frameWatch.current = null;
+  }
+
+  function tell(note: { status?: string; recording?: boolean; date?: number; takeId?: string }) {
+    if (typeof note.status === "string") setStatus(note.status);
+    if (typeof note.recording === "boolean") setRecording(note.recording);
+    const ws = linkRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify(note));
+  }
+
+  async function postClip(blob: Blob, take: TakeUpload) {
+    if (blob.size === 0) {
+      tell({ status: "Could not save the clip." });
+      return;
+    }
+    try {
+      const res = await fetch("/api/clips", {
+        method: "POST",
+        headers: { "content-type": blob.type || "application/octet-stream" },
+        body: blob,
+      });
+      const saved = res.ok ? fileFrom(await readJson(res)) : null;
+      if (!saved) {
+        tell({ status: "Could not save the clip." });
+        return;
+      }
+      const noted = await fetch("/api/takes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ file: saved, ...take }),
+      });
+      const body = noted.ok ? await readJson(noted) : null;
+      const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
+      tell({ status: data ? "Saved clip with data." : "Saved the camera clip." });
+    } catch (caught) {
+      tell({ status: errorText(caught) });
+    }
+  }
+
+  function begin() {
+    if (session.kind !== "ready" || !loadSettled) return;
+    setReview(null);
+    setStatus(null);
+    dispatch({ type: "start", board: session.cache?.board ?? DEFAULT_BOARD });
+  }
+
+  async function collect() {
+    if (session.kind !== "capturing" || review || finding) return;
+    const video = videoRef.current;
+    const board = session.board;
+    if (!video) return;
+    setFinding(true);
+    setStatus(null);
+    try {
+      const blob = await captureJpeg(video, 0.92);
+      if (!blob) {
+        setStatus("Could not read the frame.");
+        return;
+      }
+      const jpeg = await blob.arrayBuffer();
+      const hit = await detectBoard(jpeg, board);
+      if (sessionKind.current !== "capturing") return;
+      setReview({ jpeg, hit });
+      setStatus(hit ? null : "No checkerboard in this frame.");
+    } catch {
+      if (sessionKind.current === "capturing") setStatus("Detection failed.");
+    } finally {
+      setFinding(false);
+    }
+  }
+
+  function confirm() {
+    if (!review?.hit || session.kind !== "capturing") return;
+    setStatus(null);
+    dispatch({ type: "accept", hit: review.hit });
+    setReview(null);
+  }
+
+  function retake() {
+    setStatus(null);
+    setReview(null);
+  }
+
+  function undo() {
+    setStatus(null);
+    dispatch({ type: "undo" });
+  }
+
+  function reset() {
+    setReview(null);
+    setStatus(null);
+    dispatch({ type: "reset" });
+  }
+
+  function complete() {
+    setReview(null);
+    setStatus(null);
+    dispatch({ type: "stop" });
+  }
+
+  commands.current = (command) => {
+    if (command === "photo") void takeImage();
+    else void toggleRecord();
+  };
+
+  return (
+    <div className="stage">
+      <video ref={videoRef} className="fill" playsInline muted autoPlay />
+      {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
+      <div className="bar">
+        {review ? (
+          <>
+            <button type="button" disabled={review.hit === null} onClick={confirm}>
+              Confirm
+            </button>
+            <button type="button" onClick={retake}>
+              Retake
+            </button>
+          </>
+        ) : session.kind === "solving" ? (
+          <p className="status">Solving.</p>
+        ) : session.kind === "capturing" ? (
+          <>
+            <button type="button" disabled={finding} onClick={() => void collect()}>
+              Collect
+            </button>
+            <button type="button" disabled={finding || session.views.length === 0} onClick={undo}>
+              Undo
+            </button>
+            <button type="button" disabled={finding || session.views.length === 0} onClick={reset}>
+              Reset
+            </button>
+            <button type="button" disabled={finding} onClick={complete}>
+              Complete
+            </button>
+          </>
+        ) : playing ? (
+          <>
+            <button type="button" onClick={() => void takeImage()}>
+              Take image
+            </button>
+            <button type="button" onClick={toggleRecord}>
+              {recording ? "Stop" : "Record"}
+            </button>
+            <button type="button" disabled={!loadSettled} onClick={begin}>
+              Calibration
+            </button>
+          </>
+        ) : (
+          <button type="button" onClick={() => void openCamera()}>
+            Use camera
+          </button>
+        )}
+        {session.kind === "capturing" ? <p className="count">Kept views {session.views.length}</p> : null}
+        {"notice" in session && session.notice ? <p className="status">{session.notice}</p> : null}
+        {error ? <p className="status">{error}</p> : null}
+        {status ? <p className="status">{status}</p> : null}
+        {finding ? <p className="status">Finding corners.</p> : null}
+      </div>
+    </div>
+  );
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const value: unknown = await res.json();
+  return value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function fileFrom(value: unknown): string | null {
+  if (!isRecord(value) || typeof value.file !== "string") return null;
+  return value.file;
+}
+
+function cacheFromBody(value: unknown): CalibrationCache | null {
+  if (!isRecord(value) || !("cache" in value)) return null;
+  return parseCalibrationCache(value.cache);
+}
+
+function socketUrl(): string {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${location.host}/camera`;
+}
+
+function videoImage(video: HTMLVideoElement): ImageData | null {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (width === 0 || height === 0) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, width, height);
+  return ctx.getImageData(0, 0, width, height);
+}
+
+function imageJpeg(image: ImageData, quality: number): Promise<Blob | null> {
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return Promise.resolve(null);
+  ctx.putImageData(image, 0, 0);
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+  });
+}
+
+function videoSize(video: HTMLVideoElement): Promise<{ width: number; height: number }> {
+  if (video.videoWidth > 0 && video.videoHeight > 0) {
+    return Promise.resolve({ width: video.videoWidth, height: video.videoHeight });
+  }
+  return new Promise((resolve) => {
+    const finish = () => resolve({ width: video.videoWidth, height: video.videoHeight });
+    video.addEventListener("loadedmetadata", finish, { once: true });
+    window.setTimeout(finish, 400);
+  });
+}
+
+function captureJpeg(video: HTMLVideoElement, quality: number, longSide?: number): Promise<Blob | null> {
+  let width = video.videoWidth;
+  let height = video.videoHeight;
+  if (width === 0 || height === 0) return Promise.resolve(null);
+  if (longSide && Math.max(width, height) > longSide) {
+    const scale = longSide / Math.max(width, height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return Promise.resolve(null);
+  ctx.drawImage(video, 0, 0, width, height);
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+  });
+}
+
+function strokeGrid(ctx: CanvasRenderingContext2D, corners: Point[], cols: number, rows: number) {
+  const at = (index: number) => corners[index] ?? null;
+  const short = Math.min(ctx.canvas.width, ctx.canvas.height) || 480;
+  const scale = short / 480;
+  ctx.strokeStyle = "#3ddc84";
+  ctx.fillStyle = "#3ddc84";
+  ctx.lineWidth = 1.0 * scale;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const point = at(row * cols + col);
+      if (!point) return;
+      if (col === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    }
+  }
+  for (let col = 0; col < cols; col += 1) {
+    for (let row = 0; row < rows; row += 1) {
+      const point = at(row * cols + col);
+      if (!point) return;
+      if (row === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    }
+  }
+  ctx.stroke();
+  for (const point of corners) {
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 2.0 * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function openRecorder(stream: MediaStream, mime: string | null, bits: number): MediaRecorder {
+  const high: MediaRecorderOptions = { videoBitsPerSecond: bits, bitsPerSecond: bits };
+  try {
+    return new MediaRecorder(stream, mime ? { mimeType: mime, ...high } : high);
+  } catch {
+    return mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  }
+}
+
+function preferredMime(): string | null {
+  if (typeof MediaRecorder === "undefined") return null;
+  const types = ["video/mp4", "video/webm;codecs=vp9", "video/webm"];
+  for (const type of types) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return null;
+}
+
+function stopTracks(video: HTMLVideoElement | null) {
+  const current = video?.srcObject;
+  if (current instanceof MediaStream) stopStream(current);
+}
+
+function stopStream(stream: MediaStream) {
+  for (const track of stream.getTracks()) track.stop();
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (error instanceof Error) return error.name;
+  return "The camera request failed.";
+}
+
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<PhoneApp />);
