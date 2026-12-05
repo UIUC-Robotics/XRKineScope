@@ -9,6 +9,7 @@ import {
   project,
   projectDistorted,
   reduceAnchors,
+  cameraAt,
   pairOffset,
   rigidBodyNames,
   serializeExtrinsic,
@@ -177,8 +178,36 @@ it("lists rigid body names and keeps the chosen name on the pose", () => {
   expect(parseExtrinsic(file)?.body).toBe("CamViewer");
   const older = serializeExtrinsic(pose, 0.4, 100, 80, savedAt, null);
   expect(parseExtrinsic(older)?.body).toBeNull();
+  expect(parseExtrinsic(older)?.bodyAt).toBeNull();
   expect("body" in older).toBe(false);
   expect(parseExtrinsic({ ...file, body: "" })).toBeNull();
+});
+
+it("keeps a body point fixed when that body moves", () => {
+  const saved: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0.1, -0.2, 0.3] };
+  const bodyThen: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0.2, 0, 1] };
+  const half = Math.sin(Math.PI / 4);
+  const bodyNow: Rigid = { rotation: { x: 0, y: 0, z: half, w: half }, translation: [0.5, 0.1, 1.2] };
+  const still = cameraAt(saved, bodyThen, bodyThen);
+  const moved = cameraAt(saved, bodyThen, bodyNow);
+  const world: Vec3 = [0.4, -0.1, 3];
+  const before = project(lens, saved, world);
+  const held = project(lens, still, world);
+  expect(held?.u).toBeCloseTo(before?.u ?? NaN, 6);
+  expect(held?.v).toBeCloseTo(before?.v ?? NaN, 6);
+  const onBodyThen = project(lens, still, [0.3, 0, 1]);
+  const onBodyNow = project(lens, moved, [0.5, 0.2, 1.2]);
+  expect(onBodyNow?.u).toBeCloseTo(onBodyThen?.u ?? NaN, 6);
+  expect(onBodyNow?.v).toBeCloseTo(onBodyThen?.v ?? NaN, 6);
+  const parked = project(lens, moved, world);
+  expect(parked?.u).not.toBeCloseTo(before?.u ?? NaN, 1);
+  const savedAt = "2020-01-01T00:00:00.000Z";
+  const file = serializeExtrinsic(pose, 0.4, 100, 80, savedAt, "CamViewer", bodyNow);
+  const loaded = parseExtrinsic(file);
+  expect(loaded?.bodyAt?.translation).toEqual([0.5, 0.1, 1.2]);
+  expect(loaded?.bodyAt?.rotation.z).toBeCloseTo(half, 6);
+  const { body_translation_m: _dropped, ...halfFile } = file;
+  expect(parseExtrinsic(halfFile)).toBeNull();
 });
 
 it("rejects four anchors, a rigid cloud, and a repeated marker id", () => {

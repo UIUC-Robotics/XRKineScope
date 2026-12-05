@@ -139,7 +139,7 @@ X_c(t) = T_{cw}(t) \begin{bmatrix} X_w \\ 1 \end{bmatrix},
 s \begin{bmatrix} u \\ v \\ 1 \end{bmatrix} = K X_c(t)
 $$
 
-The page stores the pose from the clicks and the rigid body name you pick. It does not yet read that body's pose or apply \(T_{wb}(t)\). The body sample inside \(T_{cb}\) has to be the sample from the same moment as the clicks.
+Space sync keeps each VRPN pose with the frozen picture. Calibrate stores the click pose, the body name, and that body's pose from the freeze. A later sample of the same name moves the overlay with \(T_{cw}(t)\). The frozen body pose is the sample from that moment. A pose saved without it stays on the calibration picture.
 
 On the desktop, **Origin** draws the world axes. **Rigid bodies** draws each Motive marker set, and each VRPN tracker the app reads from Motive: position in meters and quaternion `x, y, z, w`. **Marker positions** draws the unlabeled markers. **Stream** draws everything else that arrives on the socket below. The phone picture stays the raw camera.
 

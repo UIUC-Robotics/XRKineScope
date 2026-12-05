@@ -7,6 +7,7 @@ import {
   ringBox,
   initialPhase,
   originAxes,
+  cameraAt,
   parseCloud,
   parseExtrinsic,
   project,
@@ -30,7 +31,7 @@ import { unpackFrame, type CameraSummary } from "./cameras";
 import { parseCameraLinks, parseNote, type CameraLink, type CaptureCommand } from "./control";
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
-import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { debugFigures, parseSceneMessage, projectSent, vrpnBodies, type SceneSample, type SentDraw } from "./scene";
 import { applyContrast } from "./tone";
 import "./styles.css";
 
@@ -43,6 +44,7 @@ type Glance = "off" | "imu" | "items";
 type Freeze = {
   image: RgbaImage;
   markers: readonly Marker[];
+  bodies: readonly { readonly name: string; readonly pose: Rigid }[];
 };
 
 type BodyPick = {
@@ -394,6 +396,7 @@ function DesktopApp() {
     setFreeze({
       image: { width: bitmap.width, height: bitmap.height, rgba: new Uint8ClampedArray(bitmap.rgba) },
       markers: markers.map(copyMarker),
+      bodies: vrpnBodies(samples),
     });
     setAim(null);
     setAttempt(null);
@@ -497,11 +500,12 @@ function DesktopApp() {
     const height = freeze.image.height;
     const pose = bodyPick.pose;
     const rms = bodyPick.rms;
+    const bodyAt = freeze.bodies.find((item) => item.name === body)?.pose ?? null;
     try {
       const res = await fetch(`/api/extrinsic?camera=${encodeURIComponent(selected)}`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(serializeExtrinsic(pose, rms, width, height, savedAt, body)),
+        body: JSON.stringify(serializeExtrinsic(pose, rms, width, height, savedAt, body, bodyAt)),
       });
       if (res.status === 409) {
         setActionNotice("That rigid body is already on another camera.");
@@ -515,7 +519,7 @@ function DesktopApp() {
       setActionNotice("Could not save the pose.");
       return;
     }
-    setExtrinsic({ pose, rms, width, height, savedAt, body });
+    setExtrinsic({ pose, rms, width, height, savedAt, body, bodyAt });
     setSaved((current) => {
       const rest = current.filter((camera) => camera.id !== selected);
       return [...rest, { id: selected, body }];
@@ -524,7 +528,7 @@ function DesktopApp() {
     setAim(null);
     setAttempt(null);
     setBodyPick(null);
-    setActionNotice(null);
+    setActionNotice(bodyAt ? null : "No pose for that body in the frozen frame. The overlay stays put.");
     dispatch({ type: "solved", pose, rms });
   }
 
@@ -821,7 +825,7 @@ function sceneFor(
   const fitted = extrinsic && extrinsic.width === image.width && extrinsic.height === image.height ? extrinsic.pose : null;
   const lens = cache ? scaledLens(cache, image.width, image.height) : debug ? standInLens(image.width, image.height) : null;
   if (!lens || (!fitted && !debug)) return empty;
-  const pose = fitted ?? STAND_IN;
+  const pose = fitted ? followBody(fitted, extrinsic, samples) : STAND_IN;
   const dots: Pixel[] = [];
   if (layers.markers && markers) {
     for (const marker of markers) {
@@ -836,6 +840,13 @@ function sceneFor(
     bodies: layers.bodies && markers ? rigidBodies(lens, pose, markers) : [],
     sent: projectSent(lens, pose, samples, layers),
   };
+}
+
+function followBody(saved: Rigid, extrinsic: Extrinsic | null, samples: readonly SceneSample[]): Rigid {
+  if (!extrinsic?.body || !extrinsic.bodyAt) return saved;
+  const live = vrpnBodies(samples).find((item) => item.name === extrinsic.body);
+  // shortcut: newest VRPN pose, not the pose at this preview frame. Match timestamps when the overlay is measured.
+  return cameraAt(saved, extrinsic.bodyAt, live?.pose ?? extrinsic.bodyAt);
 }
 
 function standInLens(width: number, height: number): Lens {

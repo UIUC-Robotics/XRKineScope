@@ -68,6 +68,23 @@ const AXES = [
   ["z", [0, 0, 1]],
 ] as const;
 
+export function vrpnBodies(samples: readonly SceneSample[]): readonly { readonly name: string; readonly pose: Rigid }[] {
+  const bodies: { name: string; pose: Rigid }[] = [];
+  for (const sample of samples) {
+    if (sample.kind !== "pose" || !sample.stream.startsWith("vrpn/")) continue;
+    const name = sample.stream.slice(5);
+    if (!name) continue;
+    bodies.push({
+      name,
+      pose: {
+        rotation: { x: sample.rotation[0], y: sample.rotation[1], z: sample.rotation[2], w: sample.rotation[3] },
+        translation: [sample.position[0], sample.position[1], sample.position[2]],
+      },
+    });
+  }
+  return bodies;
+}
+
 export function rememberSample(samples: Map<string, SceneSample>, value: unknown): boolean {
   const sample = parseSample(value);
   if (!sample) return false;

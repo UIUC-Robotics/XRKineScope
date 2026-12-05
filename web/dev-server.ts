@@ -449,7 +449,15 @@ async function readExtrinsic(): Promise<ExtrinsicFile | null> {
   }
   const parsed = parseExtrinsic(value);
   if (!parsed) return null;
-  return serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt, parsed.body);
+  return serializeExtrinsic(
+    parsed.pose,
+    parsed.rms,
+    parsed.width,
+    parsed.height,
+    parsed.savedAt,
+    parsed.body,
+    parsed.bodyAt,
+  );
 }
 
 async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: string | null): Promise<void> {
@@ -466,7 +474,15 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: s
     sendJson(res, 400, { error: "bad extrinsic" });
     return;
   }
-  const saved = serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt, parsed.body);
+  const saved = serializeExtrinsic(
+    parsed.pose,
+    parsed.rms,
+    parsed.width,
+    parsed.height,
+    parsed.savedAt,
+    parsed.body,
+    parsed.bodyAt,
+  );
   if (!camera) {
     await writeFile(extrinsicTmpPath, `${JSON.stringify(saved, null, 2)}\n`);
     await rename(extrinsicTmpPath, extrinsicPath);

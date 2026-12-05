@@ -49,6 +49,7 @@ export type Extrinsic = {
   readonly height: number;
   readonly savedAt: string;
   readonly body: string | null;
+  readonly bodyAt: Rigid | null;
 };
 
 export type ExtrinsicFile = {
@@ -59,6 +60,8 @@ export type ExtrinsicFile = {
   readonly height: number;
   readonly savedAt: string;
   readonly body?: string;
+  readonly body_rotation?: readonly [number, number, number, number];
+  readonly body_translation_m?: readonly [number, number, number];
 };
 
 export type LensCache = {
@@ -282,6 +285,8 @@ export function parseExtrinsic(value: unknown): Extrinsic | null {
   if (width === null || height === null || typeof value.savedAt !== "string") return null;
   const body = bodyName(value.body);
   if (body === undefined) return null;
+  const bodyAt = readBodyAt(value);
+  if (bodyAt === undefined || (bodyAt !== null && body === null)) return null;
   const norm = Math.hypot(qx, qy, qz, qw);
   if (norm === 0) return null;
   return {
@@ -294,6 +299,7 @@ export function parseExtrinsic(value: unknown): Extrinsic | null {
     height,
     savedAt: value.savedAt,
     body,
+    bodyAt,
   };
 }
 
@@ -304,18 +310,52 @@ export function serializeExtrinsic(
   height: number,
   savedAt: string,
   body: string | null,
+  bodyAt: Rigid | null = null,
 ): ExtrinsicFile {
   const rotation: ExtrinsicFile["rotation"] = [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w];
   const translation_m: ExtrinsicFile["translation_m"] = [pose.translation[0], pose.translation[1], pose.translation[2]];
   const file: ExtrinsicFile = { rotation, translation_m, rms, width, height, savedAt };
-  if (body) return { ...file, body };
-  return file;
+  if (!body) return file;
+  if (!bodyAt) return { ...file, body };
+  const body_rotation: ExtrinsicFile["body_rotation"] = [
+    bodyAt.rotation.x,
+    bodyAt.rotation.y,
+    bodyAt.rotation.z,
+    bodyAt.rotation.w,
+  ];
+  const body_translation_m: ExtrinsicFile["body_translation_m"] = [
+    bodyAt.translation[0],
+    bodyAt.translation[1],
+    bodyAt.translation[2],
+  ];
+  return { ...file, body, body_rotation, body_translation_m };
 }
 
 function bodyName(value: unknown): string | null | undefined {
   if (value === undefined) return null;
   if (typeof value !== "string" || value.length === 0 || value.length > 128) return undefined;
   return value;
+}
+
+function readBodyAt(value: Record<string, unknown>): Rigid | null | undefined {
+  const hasRotation = value.body_rotation !== undefined;
+  const hasTranslation = value.body_translation_m !== undefined;
+  if (!hasRotation && !hasTranslation) return null;
+  if (!hasRotation || !hasTranslation || !Array.isArray(value.body_rotation) || value.body_rotation.length !== 4) {
+    return undefined;
+  }
+  const qx = finite(value.body_rotation[0]);
+  const qy = finite(value.body_rotation[1]);
+  const qz = finite(value.body_rotation[2]);
+  const qw = finite(value.body_rotation[3]);
+  const translation = vec3(value.body_translation_m);
+  if (qx === null || qy === null || qz === null || qw === null || !translation) return undefined;
+  const norm = Math.hypot(qx, qy, qz, qw);
+  if (norm === 0) return undefined;
+  return {
+    rotation: { x: qx / norm, y: qy / norm, z: qz / norm, w: qw / norm },
+    translation,
+  };
 }
 
 function onSnap(phase: Phase, pixel: Pixel): Phase {
@@ -375,6 +415,25 @@ function rotate(rotation: Quaternion, point: Vec3): Vec3 {
 function transformPoint(pose: Rigid, point: Vec3): Vec3 {
   const rotated = rotate(pose.rotation, point);
   return [rotated[0] + pose.translation[0], rotated[1] + pose.translation[1], rotated[2] + pose.translation[2]];
+}
+
+// T_cw(t) = T_cw(t0) * T_wb(t0) * inverse(T_wb(t))
+export function cameraAt(saved: Rigid, bodyThen: Rigid, bodyNow: Rigid): Rigid {
+  return composeRigid(composeRigid(saved, bodyThen), invertRigid(bodyNow));
+}
+
+function invertRigid(pose: Rigid): Rigid {
+  const rotation = { x: -pose.rotation.x, y: -pose.rotation.y, z: -pose.rotation.z, w: pose.rotation.w };
+  const translation = rotate(rotation, [-pose.translation[0], -pose.translation[1], -pose.translation[2]]);
+  return { rotation, translation };
+}
+
+function composeRigid(left: Rigid, right: Rigid): Rigid {
+  const rotated = rotate(left.rotation, right.translation);
+  return {
+    rotation: multiplyQuaternion(left.rotation, right.rotation),
+    translation: [rotated[0] + left.translation[0], rotated[1] + left.translation[1], rotated[2] + left.translation[2]],
+  };
 }
 
 function quaternionFromRodrigues(axisAngle: Vec3): Quaternion {

@@ -40,7 +40,15 @@ export function parseCameraStore(value: unknown): StoredCamera[] | null {
     if (item.extrinsic !== undefined && item.extrinsic !== null) {
       const parsed = parseExtrinsic(item.extrinsic);
       if (!parsed) return null;
-      extrinsic = serializeExtrinsic(parsed.pose, parsed.rms, parsed.width, parsed.height, parsed.savedAt, parsed.body);
+      extrinsic = serializeExtrinsic(
+        parsed.pose,
+        parsed.rms,
+        parsed.width,
+        parsed.height,
+        parsed.savedAt,
+        parsed.body,
+        parsed.bodyAt,
+      );
     }
     cameras.push({ id, cache, extrinsic });
   }
