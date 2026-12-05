@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XRKineScope camera check</title>
+    <style>
+      body {
+        margin: 24px;
+        background: #111;
+        color: #eee;
+        font: 16px/1.4 sans-serif;
+      }
+      button {
+        margin: 0 8px 16px 0;
+      }
+      #stage {
+        position: relative;
+        width: min(100%, 960px);
+        background: #000;
+      }
+      video,
+      canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #stage.synthetic video {
+        display: none;
+      }
+      #stage.synthetic canvas {
+        position: static;
+      }
+      #pixels,
+      #imu {
+        white-space: pre-wrap;
+        font-family: ui-monospace, monospace;
+      }
+      #imu {
+        margin: 0;
+        padding: 12px;
+      }
+      #stage.camera #imu,
+      #stage.synthetic #imu {
+        position: absolute;
+        z-index: 2;
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Camera check</h1>
+    <p>The browser captures the frame. This server only stores the PNG.</p>
+    <p>Acceleration is meters per second squared. Rotation is radians per second, in the browser order alpha, beta, gamma.</p>
+    <button id="camera" type="button">Use camera</button>
+    <button id="motion" type="button">Read motion</button>
+    <button id="synthetic" type="button">Synthetic frame</button>
+    <button id="save" type="button">Save image</button>
+    <p id="status">Idle.</p>
+    <div id="stage">
+      <video id="video" playsinline autoplay muted></video>
+      <canvas id="overlay"></canvas>
+      <pre id="imu">Tap Read motion.</pre>
+    </div>
+    <p id="pixels"></p>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>
