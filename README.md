@@ -48,16 +48,24 @@ Tap **Save image**. The status line names the file. The server writes `spike/out
 
 Tap **Synthetic frame** when no camera is available. That draws the same marks on a gray 640 by 480 image. Then tap **Save image**.
 
+## Record a clip
+
+Tap **Use camera** and allow the camera. Tap **Record**. Tap **Stop** to end the clip.
+
+Use the video controls to play the clip. Tap **Download clip** to keep the file. The video file stays on the phone. This server does not store it.
+
+**Save image** still sends a PNG.
+
 ## Run the automated check
 
 Google Chrome must be installed.
 
 ```
-node --test spike/project.test.mjs spike/imu.test.mjs
+node --test spike/project.test.mjs spike/imu.test.mjs spike/clip.test.mjs
 node spike/check.mjs
 ```
 
-The second command opens a headless Chrome, saves both frames, and checks the motion text. It does not read a physical phone.
+The second command opens a headless Chrome, saves both frames, checks the motion text, and records about one second. The clip stays in the browser. It does not read a physical phone.
 
 ## Stop
 

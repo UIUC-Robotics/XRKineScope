@@ -6,13 +6,49 @@
     <title>XRKineScope camera check</title>
     <style>
       body {
-        margin: 24px;
+        margin: 16px;
         background: #111;
         color: #eee;
         font: 16px/1.4 sans-serif;
       }
       button {
-        margin: 0 8px 16px 0;
+        min-height: 44px;
+        margin: 0 8px 12px 0;
+        padding: 10px 14px;
+        font: inherit;
+        color: #eee;
+        background: #2a2a2a;
+        border: 1px solid #888;
+      }
+      #record {
+        font-weight: 700;
+        color: #111;
+        background: #eee;
+        border-color: #eee;
+      }
+      #record:disabled {
+        opacity: 0.4;
+      }
+      #clip {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-width: 100%;
+        font-family: ui-monospace, monospace;
+      }
+      #playback {
+        width: min(100%, 960px);
+        margin-top: 12px;
+        background: #000;
+      }
+      #download {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        color: #9ecbff;
+      }
+      #download[hidden],
+      #playback[hidden] {
+        display: none;
       }
       #motion-panel {
         position: absolute;
@@ -65,10 +101,12 @@
     <h1>Camera check</h1>
     <p>The browser captures the frame. This server only stores the PNG.</p>
     <button id="camera" type="button">Use camera</button>
+    <button id="record" type="button" disabled>Record</button>
     <button id="motion" type="button" aria-pressed="false">Show motion</button>
     <button id="synthetic" type="button">Synthetic frame</button>
     <button id="save" type="button">Save image</button>
     <p id="status">Idle.</p>
+    <pre id="clip">phase idle</pre>
     <div id="stage">
       <div id="motion-panel" hidden>
         <pre id="imu"></pre>
@@ -78,6 +116,8 @@
       <canvas id="overlay"></canvas>
     </div>
     <p id="pixels"></p>
+    <video id="playback" controls playsinline hidden></video>
+    <a id="download" hidden download="clip.webm">Download clip</a>
     <script type="module" src="./app.mjs"></script>
   </body>
 </html>

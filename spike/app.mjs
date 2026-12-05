@@ -1,3 +1,13 @@
+import {
+  beginClip,
+  cameraSettings,
+  failClip,
+  finishClip,
+  formatClip,
+  noteFrame,
+  noteMotion,
+  withoutFrameTimes,
+} from "./clip.mjs";
 import { formatMotion, motionSample } from "./imu.mjs";
 import { fakeScene, projectPoint } from "./project.mjs";
 
@@ -7,6 +17,10 @@ const stage = document.querySelector("#stage");
 const status = document.querySelector("#status");
 const pixels = document.querySelector("#pixels");
 const imu = document.querySelector("#imu");
+const recordButton = document.querySelector("#record");
+const clipText = document.querySelector("#clip");
+const playback = document.querySelector("#playback");
+const download = document.querySelector("#download");
 
 const motionButton = document.querySelector("#motion");
 const motionPanel = document.querySelector("#motion-panel");
@@ -26,6 +40,11 @@ const view = {
   height: 0,
   projected: [],
 };
+
+let clip = { phase: "idle" };
+let recorder = null;
+let frameHandle = 0;
+let clipUrl = "";
 
 function paint(includeFrame) {
   const ctx = overlay.getContext("2d");
@@ -88,8 +107,14 @@ function renderMotion() {
 }
 
 function onMotion(event) {
-  motion.sample = motionSample(event);
+  const sample = motionSample(event);
+  motion.sample = sample;
   motion.count += 1;
+  const noted = noteMotion(clip, sample, performance.now());
+  if (noted !== clip) {
+    clip = noted;
+    renderClip();
+  }
   renderMotion();
 }
 
@@ -120,6 +145,7 @@ function useSynthetic() {
   projectFrame(640, 480);
   paint(true);
   status.textContent = "Synthetic frame 640x480.";
+  syncRecordButton();
 }
 
 async function useCamera() {
@@ -143,6 +169,7 @@ async function useCamera() {
   projectFrame(video.videoWidth, video.videoHeight);
   paint(false);
   status.textContent = `Camera ${video.videoWidth}x${video.videoHeight}.`;
+  syncRecordButton();
 }
 
 async function saveImage(name) {
@@ -178,7 +205,136 @@ async function saveImage(name) {
   status.textContent = `Saved ${name} ${view.width}x${view.height} ${saved.bytes} bytes.`;
 }
 
+function syncRecordButton() {
+  const playing = view.mode === "camera" && video.readyState >= 2 && video.videoWidth > 0;
+  recordButton.disabled = !playing && clip.phase !== "recording";
+  recordButton.textContent = clip.phase === "recording" ? "Stop" : "Record";
+}
+
+function renderClip() {
+  clipText.textContent = formatClip(clip);
+  playback.hidden = clipUrl === "";
+  download.hidden = clipUrl === "";
+  syncRecordButton();
+}
+
+function readCameraSettings() {
+  const track = video.srcObject?.getVideoTracks?.()[0];
+  return cameraSettings(track?.getSettings?.() ?? {}, video.videoWidth, video.videoHeight);
+}
+
+function supportedRecordingType() {
+  if (typeof MediaRecorder === "undefined") return "";
+  return ["video/mp4", "video/webm"].find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function cancelFrameWatch() {
+  if (frameHandle !== 0 && typeof video.cancelVideoFrameCallback === "function") {
+    video.cancelVideoFrameCallback(frameHandle);
+  }
+  frameHandle = 0;
+}
+
+function watchFrames() {
+  if (typeof video.requestVideoFrameCallback !== "function") {
+    clip = withoutFrameTimes(clip);
+    return;
+  }
+  const onFrame = (now, metadata) => {
+    if (clip.phase !== "recording") return;
+    clip = noteFrame(clip, {
+      mediaTimeMs: metadata.mediaTime * 1000,
+      performanceMs: now,
+      width: metadata.width,
+      height: metadata.height,
+    });
+    renderClip();
+    frameHandle = video.requestVideoFrameCallback(onFrame);
+  };
+  frameHandle = video.requestVideoFrameCallback(onFrame);
+}
+
+function rememberClip(blob) {
+  if (clipUrl) URL.revokeObjectURL(clipUrl);
+  clipUrl = URL.createObjectURL(blob);
+  playback.src = clipUrl;
+  download.href = clipUrl;
+  download.download = blob.type.includes("mp4") ? "clip.mp4" : "clip.webm";
+}
+
+function startRecording() {
+  if (clip.phase === "recording") return;
+  const mimeType = supportedRecordingType();
+  if (!mimeType) {
+    clip = failClip("This browser cannot record video/mp4 or video/webm.");
+    renderClip();
+    return;
+  }
+  const tracks = video.srcObject?.getVideoTracks?.() ?? [];
+  if (tracks.length === 0) {
+    clip = failClip("The camera has no video track.");
+    renderClip();
+    return;
+  }
+  let nextRecorder;
+  try {
+    nextRecorder = new MediaRecorder(new MediaStream(tracks), { mimeType });
+  } catch (error) {
+    clip = failClip(error.message);
+    renderClip();
+    return;
+  }
+  const chunks = [];
+  nextRecorder.addEventListener("dataavailable", (event) => {
+    if (event.data.size > 0) chunks.push(event.data);
+  });
+  nextRecorder.addEventListener("error", (event) => {
+    cancelFrameWatch();
+    clip = failClip(event.error?.message || "Recorder failed.");
+    renderClip();
+  });
+  nextRecorder.addEventListener("stop", () => {
+    cancelFrameWatch();
+    if (clip.phase !== "recording") {
+      renderClip();
+      return;
+    }
+    const blob = new Blob(chunks, { type: nextRecorder.mimeType || mimeType });
+    rememberClip(blob);
+    clip = finishClip(clip, readCameraSettings(), performance.now(), blob.type || mimeType, blob.size);
+    renderClip();
+  });
+  clip = beginClip(readCameraSettings(), performance.now());
+  recorder = nextRecorder;
+  try {
+    recorder.start();
+  } catch (error) {
+    clip = failClip(error.message);
+    renderClip();
+    return;
+  }
+  watchFrames();
+  renderClip();
+}
+
+function stopRecording() {
+  cancelFrameWatch();
+  if (recorder && recorder.state === "recording") recorder.stop();
+}
+
+function recordFor(ms) {
+  startRecording();
+  if (clip.phase !== "recording") return;
+  window.setTimeout(() => {
+    if (clip.phase === "recording") stopRecording();
+  }, ms);
+}
+
 document.querySelector("#synthetic").addEventListener("click", useSynthetic);
+recordButton.addEventListener("click", () => {
+  if (clip.phase === "recording") stopRecording();
+  else startRecording();
+});
 motionButton.addEventListener("click", () => {
   motion.visible = !motion.visible;
   syncMotionToggle();
@@ -200,11 +356,15 @@ document.querySelector("#save").addEventListener("click", async () => {
   }
 });
 
+renderClip();
+
 const query = new URLSearchParams(location.search);
 if (query.get("mode") === "synthetic") useSynthetic();
 if (query.get("mode") === "camera") {
   try {
     await useCamera();
+    const recordMs = Number(query.get("recordms"));
+    if (Number.isFinite(recordMs) && recordMs > 0) recordFor(recordMs);
   } catch (error) {
     status.textContent = `Camera failed: ${error.message}`;
   }
