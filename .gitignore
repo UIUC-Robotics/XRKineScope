@@ -226,3 +226,6 @@ __marimo__/
 
 # Generated camera-check frames
 spike/out/
+
+# Unattended run trail
+decisions.tsv
