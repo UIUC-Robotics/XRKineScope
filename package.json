@@ -3,6 +3,11 @@
   "workspaces": ["web"],
   "scripts": {
     "dev": "npm run dev --workspace=web",
-    "test": "npm run test --workspace=web"
+    "test": "npm run test --workspace=web",
+    "test:integration": "npm run test:integration --workspace=web",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0"
   }
 }

@@ -1,0 +1,279 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import WebSocket from "ws";
+import { afterAll, beforeAll, expect, it } from "vitest";
+
+const webRoot = fileURLToPath(new URL("..", import.meta.url));
+const require = createRequire(import.meta.url);
+const viteBin = join(dirname(require.resolve("vite/package.json")), "bin/vite.js");
+
+const wand = {
+  version: 1,
+  source: "vrpn",
+  stream: "vrpn/Wand",
+  kind: "pose",
+  frame: "mocap_world",
+  data: { position_m: [0.4, 0, 0], quaternion_xyzw: [0, 0, 0, 1] },
+};
+
+const markers = {
+  kind: "markers",
+  points: [{ id: "m1", position_m: [0.1, 0.2, 0.3] }],
+};
+
+let child: ChildProcess | null = null;
+let log = "";
+let httpPort = 0;
+let ingestPort = 0;
+
+beforeAll(async () => {
+  const http = await freePort();
+  const tls = await freePort();
+  const ingest = await freePort();
+  httpPort = http;
+  ingestPort = ingest;
+  const dataDir = mkdtempSync(join(tmpdir(), "xrk-relay-"));
+  const env: NodeJS.ProcessEnv = { ...process.env, XRK_DATA_DIR: dataDir };
+  // The dev server skips the relay when Vitest is the parent. This child is the server under test.
+  delete env.VITEST;
+  delete env.VITEST_WORKER_ID;
+  delete env.VITEST_POOL_ID;
+  child = spawn(process.execPath, [viteBin], {
+    cwd: webRoot,
+    env: {
+      ...env,
+      XRK_PORT: String(http),
+      XRK_TLS_PORT: String(tls),
+      XRK_INGEST_PORT: String(ingest),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    log += chunk;
+  });
+  child.stderr?.on("data", (chunk: string) => {
+    log += chunk;
+  });
+  await waitForOk(`http://127.0.0.1:${http}/api/host`);
+});
+
+afterAll(async () => {
+  if (!child || child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  await Promise.race([once(child, "exit"), new Promise((resolve) => setTimeout(resolve, 3000))]);
+  if (child.exitCode === null) child.kill("SIGKILL");
+});
+
+it("lists the host and the saved cameras", async () => {
+  const host = await readJson(`http://127.0.0.1:${httpPort}/api/host`);
+  expect(host.addresses).toEqual(expect.any(Array));
+  expect(host.httpsPort).toEqual(expect.any(Number));
+  const cameras = await readJson(`http://127.0.0.1:${httpPort}/api/cameras`);
+  expect(Array.isArray(cameras.cameras)).toBe(true);
+});
+
+it("tells the desktop when a photo has no phone, then delivers the command", async () => {
+  const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const desk = textInbox(desktop);
+  desktop.send(JSON.stringify({ role: "desktop" }));
+  desktop.send(JSON.stringify({ command: "photo" }));
+  const missing = await readUntil(desk, (text) => jsonStatus(text) === "The phone is not connected.");
+  expect(JSON.parse(missing).status).toBe("The phone is not connected.");
+
+  const phone = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const phoneBox = textInbox(phone);
+  phone.send(JSON.stringify({ role: "phone", camera: "lab-cam" }));
+  const roster = await readUntil(desk, (text) => jsonHasCamera(text, "lab-cam"));
+  expect(JSON.parse(roster).cameras).toEqual([{ id: "lab-cam", recording: false }]);
+
+  desktop.send(JSON.stringify({ command: "photo", camera: "lab-cam" }));
+  const command = await readUntil(phoneBox, (text) => jsonCommand(text) === "photo");
+  expect(JSON.parse(command)).toEqual({ command: "photo" });
+  phone.close();
+  desktop.close();
+});
+
+it("keeps the latest ingest sample and ignores a bad frame", async () => {
+  const desktop = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  const inbox = textInbox(desktop);
+  desktop.send(JSON.stringify({ role: "desktop" }));
+  await readUntil(inbox, (text) => jsonKind(text) === "scene");
+
+  desktop.send(JSON.stringify(wand));
+  const first = await readUntil(inbox, (text) => jsonStreamPosition(text, "vrpn/Wand")?.[0] === 0.4);
+  expect(jsonStreamPosition(first, "vrpn/Wand")).toEqual([0.4, 0, 0]);
+
+  desktop.send(JSON.stringify({ ...wand, data: { position_m: [0.1, 0.2, 0.3], quaternion_xyzw: [0, 0, 0, 1] } }));
+  const replaced = await readUntil(inbox, (text) => jsonStreamPosition(text, "vrpn/Wand")?.[1] === 0.2);
+  const replacedBody = JSON.parse(replaced) as { samples: unknown[] };
+  expect(replacedBody.samples).toHaveLength(1);
+  expect(jsonStreamPosition(replaced, "vrpn/Wand")).toEqual([0.1, 0.2, 0.3]);
+
+  desktop.send("not-json");
+  desktop.send(JSON.stringify({
+    version: 1,
+    source: "lab-pc",
+    stream: "points/tips",
+    kind: "point_cloud",
+    frame: "camera",
+    data: { positions_m: [[0, 0, 1]] },
+  }));
+  const both = await readUntil(inbox, (text) => jsonStreamPosition(text, "points/tips") !== null);
+  expect(jsonStreamPosition(both, "vrpn/Wand")).toEqual([0.1, 0.2, 0.3]);
+  expect(JSON.parse(both).samples).toHaveLength(2);
+  desktop.close();
+});
+
+it("forwards a marker cloud to the desktop", async () => {
+  const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/markers`);
+  const inbox = textInbox(desktop);
+  desktop.send(JSON.stringify({ role: "desktop" }));
+  const published = JSON.stringify(markers);
+  desktop.send(published);
+  const received = await readUntil(inbox, (text) => text.includes("\"m1\""));
+  expect(JSON.parse(received)).toEqual(markers);
+  desktop.close();
+});
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForOk(url: string): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  let last = "";
+  while (Date.now() < deadline) {
+    if (child?.exitCode !== null) break;
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+      last = `status ${res.status}`;
+    } catch (error) {
+      last = error instanceof Error ? error.message : "fetch failed";
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`server did not start (${last})\n${log}`);
+}
+
+async function readJson(url: string): Promise<Record<string, unknown>> {
+  const res = await fetch(url);
+  expect(res.status).toBe(200);
+  const body: unknown = await res.json();
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("body is not an object");
+  return body as Record<string, unknown>;
+}
+
+function openSocket(url: string): Promise<WebSocket> {
+  const socket = new WebSocket(url);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.terminate();
+      reject(new Error(`socket did not open ${url}`));
+    }, 5000);
+    socket.once("open", () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+function textInbox(socket: WebSocket): { next: () => Promise<string> } {
+  const pending: string[] = [];
+  const waiters: Array<(value: string) => void> = [];
+  socket.on("message", (data: WebSocket.RawData, isBinary: boolean) => {
+    if (isBinary) return;
+    const text = data.toString();
+    const waiter = waiters.shift();
+    if (waiter) waiter(text);
+    else pending.push(text);
+  });
+  return {
+    next: () => {
+      const queued = pending.shift();
+      if (queued !== undefined) return Promise.resolve(queued);
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+  };
+}
+
+async function readUntil(inbox: { next: () => Promise<string> }, pred: (text: string) => boolean): Promise<string> {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    const text = await Promise.race([
+      inbox.next(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no socket message")), remaining)),
+    ]);
+    if (pred(text)) return text;
+  }
+  throw new Error("expected socket message did not arrive");
+}
+
+function jsonStatus(text: string): string | null {
+  const value = parseObject(text);
+  return value && typeof value.status === "string" ? value.status : null;
+}
+
+function jsonCommand(text: string): string | null {
+  const value = parseObject(text);
+  return value && typeof value.command === "string" ? value.command : null;
+}
+
+function jsonKind(text: string): string | null {
+  const value = parseObject(text);
+  return value && typeof value.kind === "string" ? value.kind : null;
+}
+
+function jsonHasCamera(text: string, id: string): boolean {
+  const value = parseObject(text);
+  if (!value || !Array.isArray(value.cameras)) return false;
+  return value.cameras.some((item) => isRecord(item) && item.id === id);
+}
+
+function jsonStreamPosition(text: string, stream: string): number[] | null {
+  const value = parseObject(text);
+  if (!value || !Array.isArray(value.samples)) return null;
+  for (const item of value.samples) {
+    if (!isRecord(item) || item.stream !== stream || !isRecord(item.data)) continue;
+    const position = item.data.position_m ?? item.data.positions_m;
+    if (Array.isArray(position) && position.every((entry) => typeof entry === "number")) return position as number[];
+    if (Array.isArray(position) && Array.isArray(position[0]) && position[0].every((entry) => typeof entry === "number")) {
+      return position[0] as number[];
+    }
+  }
+  return null;
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

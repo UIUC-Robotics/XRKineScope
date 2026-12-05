@@ -32,13 +32,14 @@ import { parseCalibrationCache, type CalibrationCache } from "./src/session";
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const opencvPath = fileURLToPath(new URL("../node_modules/@techstark/opencv-js/dist/opencv.js", import.meta.url));
-const cachePath = join(webRoot, "calibration-cache.json");
-const cacheTmpPath = join(webRoot, "calibration-cache.json.tmp");
-const extrinsicPath = join(webRoot, "extrinsic.json");
-const extrinsicTmpPath = join(webRoot, "extrinsic.json.tmp");
-const camerasPath = join(webRoot, "cameras.json");
-const camerasTmpPath = join(webRoot, "cameras.json.tmp");
-const capturesDir = join(repoRoot, "captures");
+const stateRoot = process.env.XRK_DATA_DIR?.trim() || webRoot;
+const cachePath = join(stateRoot, "calibration-cache.json");
+const cacheTmpPath = join(stateRoot, "calibration-cache.json.tmp");
+const extrinsicPath = join(stateRoot, "extrinsic.json");
+const extrinsicTmpPath = join(stateRoot, "extrinsic.json.tmp");
+const camerasPath = join(stateRoot, "cameras.json");
+const camerasTmpPath = join(stateRoot, "cameras.json.tmp");
+const capturesDir = process.env.XRK_DATA_DIR?.trim() ? join(stateRoot, "captures") : join(repoRoot, "captures");
 
 export function httpPort(): number {
   return Number(process.env.XRK_PORT || 8731);

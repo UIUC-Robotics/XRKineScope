@@ -228,6 +228,9 @@ __marimo__/
 decisions.tsv
 
 node_modules/
+test-results/
+playwright-report/
+blob-report/
 web/calibration-cache.json
 web/calibration-cache.json.tmp
 web/extrinsic.json
