@@ -87,6 +87,20 @@ To load a profile, choose a JSON file with `fx`, `fy`, `cx`, `cy`, optional `k1`
 
 This slice does not solve a checkerboard and it does not read Motive. OpenCV is not installed here, and the motion-capture machines are not part of this check. Use the focal length and the pose file to see whether an overlay sits on a real object. Anchor calibration and a checkerboard solve are still later.
 
+## Run the Rust math
+
+The `core` module lives in `rust/core`. It owns calibration parameters, SE3, and nanosecond timestamps. The phone page still draws the overlay.
+
+From the repository root, run:
+
+```
+cargo test --manifest-path rust/Cargo.toml
+```
+
+The tests check the same pixels as the camera check. A query between two poses returns the midpoint translation and the halfway rotation. A query outside that span returns nothing.
+
+This module does not solve a checkerboard. It does not run the SE3 filter. Those steps call `core` later.
+
 ## Stop
 
 Press Control-C in the server terminal.
