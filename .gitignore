@@ -229,3 +229,10 @@ camera-check/out/
 
 # Unattended run trail
 decisions.tsv
+
+node_modules/
+web/calibration-cache.json
+web/calibration-cache.json.tmp
+web/extrinsic.json
+web/extrinsic.json.tmp
+captures/
