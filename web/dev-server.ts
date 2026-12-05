@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createReadStream, mkdtempSync, readFileSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
+import { createReadStream, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
@@ -104,7 +105,7 @@ export function xrkDev(): Plugin {
       });
       if (process.env.VITEST || booted || !server.httpServer) return;
       booted = true;
-      const certificate = localCertificate(addresses);
+      const certificate = loadDevCertificate(devCertDirectory(), addresses);
       attachRelay(server.httpServer, relay, false);
       server.httpServer.once("listening", () => {
         const bound = server.httpServer?.address();
@@ -876,10 +877,20 @@ function isIpv4(family: string | number): boolean {
   return family === "IPv4" || family === 4;
 }
 
-function localCertificate(addresses: string[]): { key: Buffer; cert: Buffer } | null {
-  const directory = mkdtempSync(join(tmpdir(), "xrk-cert-"));
+export function devCertDirectory(): string {
+  const dataDir = process.env.XRK_DATA_DIR?.trim() ?? "";
+  if (dataDir.length > 0) return join(dataDir, "dev-cert");
+  return join(tmpdir(), "xrk-dev-cert");
+}
+
+export function loadDevCertificate(directory: string, addresses: string[]): { key: Buffer; cert: Buffer } | null {
   const keyPath = join(directory, "key.pem");
   const certPath = join(directory, "cert.pem");
+  const existing = readReusableCertificate(keyPath, certPath, addresses);
+  if (existing) return existing;
+  mkdirSync(directory, { recursive: true });
+  const keyTmp = join(directory, "key.pem.tmp");
+  const certTmp = join(directory, "cert.pem.tmp");
   const names = ["DNS:localhost", "IP:127.0.0.1", ...addresses.map((address) => `IP:${address}`)];
   const result = spawnSync(
     "openssl",
@@ -893,9 +904,9 @@ function localCertificate(addresses: string[]): { key: Buffer; cert: Buffer } | 
       "14",
       "-nodes",
       "-keyout",
-      keyPath,
+      keyTmp,
       "-out",
-      certPath,
+      certTmp,
       "-subj",
       "/CN=xrkinescope",
       "-addext",
@@ -904,7 +915,38 @@ function localCertificate(addresses: string[]): { key: Buffer; cert: Buffer } | 
     { stdio: "ignore" },
   );
   if (result.status !== 0) return null;
+  renameSync(keyTmp, keyPath);
+  renameSync(certTmp, certPath);
   return { key: readFileSync(keyPath), cert: readFileSync(certPath) };
+}
+
+function readReusableCertificate(
+  keyPath: string,
+  certPath: string,
+  addresses: string[],
+): { key: Buffer; cert: Buffer } | null {
+  let key: Buffer;
+  let cert: Buffer;
+  try {
+    key = readFileSync(keyPath);
+    cert = readFileSync(certPath);
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+  let parsed: X509Certificate;
+  try {
+    parsed = new X509Certificate(cert);
+  } catch {
+    return null;
+  }
+  const day = 24 * 60 * 60 * 1000;
+  if (!(parsed.validToDate.getTime() - Date.now() > day)) return null;
+  if (!parsed.checkHost("localhost") || !parsed.checkIP("127.0.0.1")) return null;
+  for (const address of addresses) {
+    if (!parsed.checkIP(address)) return null;
+  }
+  return { key, cert };
 }
 
 function toBuffer(data: RawData): Buffer {
