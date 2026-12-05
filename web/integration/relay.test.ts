@@ -164,6 +164,34 @@ it("forwards a marker cloud to the desktop", async () => {
   desktop.close();
 });
 
+it("drops the first phone when a second tab uses the same camera id", async () => {
+  const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const desk = textInbox(desktop);
+  const sockets: WebSocket[] = [desktop];
+  try {
+    desktop.send(JSON.stringify({ role: "desktop" }));
+    const first = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+    sockets.push(first);
+    first.send(JSON.stringify({ role: "phone", camera: "lab-cam" }));
+    await readUntil(desk, (text) => jsonHasCamera(text, "lab-cam"));
+
+    const closed = waitClose(first);
+    const second = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+    sockets.push(second);
+    const roster = readUntil(desk, (text) => {
+      const value = parseObject(text);
+      return value !== null && Array.isArray(value.cameras) && value.cameras.length === 1 && jsonHasCamera(text, "lab-cam");
+    });
+    second.send(JSON.stringify({ role: "phone", camera: "lab-cam" }));
+    expect(await closed).toBe(4000);
+    expect(JSON.parse(await roster).cameras).toEqual([{ id: "lab-cam", recording: false }]);
+  } finally {
+    for (const socket of sockets) {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
+    }
+  }
+});
+
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -224,6 +252,16 @@ function headerText(value: string | string[] | undefined): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value[0] ?? "";
   return "";
+}
+
+function waitClose(socket: WebSocket): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("socket did not close")), 8_000);
+    socket.once("close", (code: number) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
 }
 
 function openSocket(url: string): Promise<WebSocket> {

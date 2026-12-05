@@ -71,6 +71,28 @@ test("the phone keeps an id, opens the camera, and will not calibrate from zero 
   await expect(page.getByRole("button", { name: "Take image" })).toBeVisible();
 });
 
+test("leaving the phone page releases the camera", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPhone(page, "lab-cam");
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+  });
+  await expect(page.getByRole("button", { name: "Use camera" })).toBeVisible();
+  await expect(page.getByLabel("Phone ID")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const video = document.querySelector("video");
+        const stream = video?.srcObject;
+        if (!(stream instanceof MediaStream)) return "gone";
+        const tracks = stream.getVideoTracks();
+        if (tracks.length === 0) return "gone";
+        return tracks.every((track) => track.readyState === "ended") ? "ended" : "live";
+      }),
+    )
+    .toBe("ended");
+});
+
 test("typing a phone id waits until the id is finished", async ({ page }) => {
   const hits: string[] = [];
   page.on("request", (req) => {

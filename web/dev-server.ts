@@ -29,6 +29,7 @@ import { VrpnSession } from "./src/vrpn";
 import { burnDots } from "./src/burn";
 import { textRoute } from "./src/control";
 import { dotsForFrame, lensOnFrame, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
+import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -618,7 +619,7 @@ function bindPhone(relay: Relay, socket: WebSocket, camera: string) {
   for (const [other, link] of relay.phones) {
     if (other !== socket && link.camera === camera) {
       relay.phones.delete(other);
-      other.close();
+      other.close(replacedPhoneCode);
     }
   }
   relay.phones.set(socket, { camera, recording: false, takeId: null });

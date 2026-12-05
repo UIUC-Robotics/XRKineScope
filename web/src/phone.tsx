@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState, type MouseEvent as ReactMouseE
 import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
+import { phoneReconnectMs } from "./link";
 import { parseCommand } from "./control";
 import { formatMotion, motionSample } from "./motion";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
@@ -185,9 +186,17 @@ function PhoneApp() {
         const command = parseCommand(event.data);
         if (command) commands.current(command.command);
       };
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (!alive || socket !== ws) return;
-        retry = window.setTimeout(connect, 500);
+        const delay = phoneReconnectMs(event.code);
+        if (delay === null) {
+          alive = false;
+          window.clearTimeout(retry);
+          stopTracks(videoRef.current);
+          setPlaying(false);
+          return;
+        }
+        retry = window.setTimeout(connect, delay);
       };
     };
     connect();
@@ -217,7 +226,24 @@ function PhoneApp() {
         });
     }, PREVIEW_IDLE_MS);
 
+    const release = () => {
+      alive = false;
+      window.clearTimeout(retry);
+      const recorder = recorderRef.current;
+      if (recorder?.state === "recording") recorder.stop();
+      stopTracks(videoRef.current);
+      socket?.close();
+      setPlaying(false);
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) release();
+    };
+    window.addEventListener("pagehide", release);
+    window.addEventListener("pageshow", onPageShow);
+
     return () => {
+      window.removeEventListener("pagehide", release);
+      window.removeEventListener("pageshow", onPageShow);
       alive = false;
       window.clearInterval(timer);
       window.clearTimeout(retry);
