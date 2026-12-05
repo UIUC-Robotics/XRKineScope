@@ -1,10 +1,13 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
 const port = 18931;
-const dataDir = mkdtempSync(join(tmpdir(), "xrk-browser-"));
+const dataDir = join(process.cwd(), "test-results", "xrk-data");
+if (process.env.TEST_WORKER_INDEX === undefined) {
+  rmSync(dataDir, { recursive: true, force: true });
+  mkdirSync(dataDir, { recursive: true });
+}
 
 export default defineConfig({
   testDir: "web/browser",
