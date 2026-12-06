@@ -159,8 +159,9 @@ const ORIGIN_AXIS_M = 0.3;
 export function originAxes(
   lens: Lens,
   pose: Rigid,
+  place: (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null = project,
 ): { readonly origin: Pixel; readonly arrows: readonly { readonly name: "x" | "y" | "z"; readonly tip: Pixel }[] } | null {
-  const origin = project(lens, pose, [0, 0, 0]);
+  const origin = place(lens, pose, [0, 0, 0]);
   if (!origin) return null;
   const tips = [
     ["x", [ORIGIN_AXIS_M, 0, 0]],
@@ -169,7 +170,7 @@ export function originAxes(
   ] as const;
   const arrows: { name: "x" | "y" | "z"; tip: Pixel }[] = [];
   for (const [name, world] of tips) {
-    const tip = project(lens, pose, world);
+    const tip = place(lens, pose, world);
     if (tip) arrows.push({ name, tip });
   }
   return { origin, arrows };

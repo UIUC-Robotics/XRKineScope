@@ -1,13 +1,12 @@
 import { toCanvas } from "qrcode";
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { unpackFrame, type CameraSummary } from "./cameras";
 import {
   MIN_ANCHORS,
   bitmapPoint,
   ringBox,
   initialPhase,
-  originAxes,
-  cameraAt,
   parseCloud,
   parseExtrinsic,
   project,
@@ -15,7 +14,6 @@ import {
   scaledLens,
   serializeExtrinsic,
   pairOffset,
-  rigidBodyName,
   rigidBodyNames,
   solveCameraPose,
   type Extrinsic,
@@ -27,11 +25,11 @@ import {
   type RgbaImage,
   type Rigid,
 } from "./anchors";
-import { unpackFrame, type CameraSummary } from "./cameras";
+import { paintOverlay, projectOverlay, rigidBodies, type BodyMark, type OverlayDraw } from "./picture";
 import { parseCameraLinks, parseNote, type CameraLink, type CaptureCommand } from "./control";
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
-import { debugFigures, parseSceneMessage, projectSent, vrpnBodies, type SceneSample, type SentDraw } from "./scene";
+import { parseSceneMessage, vrpnBodies, type SceneSample } from "./scene";
 import { applyContrast } from "./tone";
 import "./styles.css";
 
@@ -93,6 +91,12 @@ function DesktopApp() {
   contrastRef.current = contrast;
   const streamRef = useRef(showStream);
   streamRef.current = showStream;
+  const originRef = useRef(showOrigin);
+  originRef.current = showOrigin;
+  const bodiesRef = useRef(showBodies);
+  bodiesRef.current = showBodies;
+  const markersRef = useRef(showMarkers);
+  markersRef.current = showMarkers;
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
@@ -338,14 +342,20 @@ function DesktopApp() {
     if (canvas.height !== image.height) canvas.height = image.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const scene = sceneFor(
-      image,
+    const scene = projectOverlay(
+      image.width,
+      image.height,
       cache,
       extrinsic,
       freeze ? null : markers,
-      glance === "items" && showStream ? [...(freeze ? [] : samples), ...debugFigures()] : freeze ? [] : samples,
-      { origin: showOrigin, bodies: showBodies, markers: showMarkers, external: showStream },
-      glance === "items",
+      freeze ? [] : samples,
+      {
+        debug: glance === "items",
+        stream: showStream,
+        origin: showOrigin,
+        bodies: showBodies,
+        markers: showMarkers,
+      },
     );
     const failedBodies =
       showBodies && attempt && cache && freeze
@@ -371,7 +381,7 @@ function DesktopApp() {
     const ws = linkRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify(currentLook()));
-  }, [dataOpacity, contrast, glance, showStream]);
+  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showMarkers]);
 
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
@@ -388,6 +398,9 @@ function DesktopApp() {
       opacity: opacityRef.current,
       debug: glanceRef.current === "items",
       stream: streamRef.current,
+      origin: originRef.current,
+      bodies: bodiesRef.current,
+      markers: markersRef.current,
     };
   }
 
@@ -806,77 +819,10 @@ function PanelGlyph({ open }: { open: boolean }) {
   );
 }
 
-const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
-
-const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
-
-const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
-
-function sceneFor(
-  image: RgbaImage | null,
-  cache: CalibrationCache | null,
-  extrinsic: Extrinsic | null,
-  markers: readonly Marker[] | null,
-  samples: readonly SceneSample[],
-  layers: { origin: boolean; bodies: boolean; markers: boolean; external: boolean },
-  debug: boolean,
-): { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw } {
-  const empty = { dots: [], axes: null, bodies: [], sent: { dots: [], lines: [], triads: [], fins: [] } };
-  if (!image) return empty;
-  const fitted = extrinsic && extrinsic.width === image.width && extrinsic.height === image.height ? extrinsic.pose : null;
-  const lens = cache ? scaledLens(cache, image.width, image.height) : debug ? standInLens(image.width, image.height) : null;
-  if (!lens || (!fitted && !debug)) return empty;
-  const pose = fitted ? followBody(fitted, extrinsic, samples) : STAND_IN;
-  const dots: Pixel[] = [];
-  if (layers.markers && markers) {
-    for (const marker of markers) {
-      if (rigidBodyName(marker.id)) continue;
-      const pixel = project(lens, pose, marker.position);
-      if (pixel) dots.push(pixel);
-    }
-  }
-  return {
-    dots,
-    axes: layers.origin ? originAxes(lens, pose) : null,
-    bodies: layers.bodies && markers ? rigidBodies(lens, pose, markers) : [],
-    sent: projectSent(lens, pose, samples, layers),
-  };
-}
-
-function followBody(saved: Rigid, extrinsic: Extrinsic | null, samples: readonly SceneSample[]): Rigid {
-  if (!extrinsic?.body || !extrinsic.bodyAt) return saved;
-  const live = vrpnBodies(samples).find((item) => item.name === extrinsic.body);
-  // shortcut: newest VRPN pose, not the pose at this preview frame. Match timestamps when the overlay is measured.
-  return cameraAt(saved, extrinsic.bodyAt, live?.pose ?? extrinsic.bodyAt);
-}
-
-function standInLens(width: number, height: number): Lens {
-  const focal = Math.max(width, height);
-  return { fx: focal, fy: focal, cx: width / 2, cy: height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 };
-}
-
-type BodyMark = { readonly name: string; readonly dots: readonly Pixel[] };
-
-function rigidBodies(lens: Lens, pose: Rigid, markers: readonly Marker[]): BodyMark[] {
-  const groups = new Map<string, Pixel[]>();
-  for (const marker of markers) {
-    const name = rigidBodyName(marker.id);
-    if (!name) continue;
-    const pixel = project(lens, pose, marker.position);
-    if (!pixel) continue;
-    const dots = groups.get(name);
-    if (dots) dots.push(pixel);
-    else groups.set(name, [pixel]);
-  }
-  const bodies: BodyMark[] = [];
-  for (const [name, dots] of groups) bodies.push({ name, dots });
-  return bodies;
-}
-
 function drawPicture(
   ctx: CanvasRenderingContext2D,
   image: RgbaImage,
-  scene: { dots: readonly Pixel[]; axes: ReturnType<typeof originAxes>; bodies: readonly BodyMark[]; sent: SentDraw },
+  scene: OverlayDraw,
   links: readonly { id: string; from: Pixel; to: Pixel }[],
   bodies: readonly BodyMark[],
   look: { opacity: number; contrast: number },
@@ -884,119 +830,11 @@ function drawPicture(
   const pixels = new Uint8ClampedArray(image.rgba);
   applyContrast(pixels, look.contrast);
   ctx.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
+  paintOverlay(ctx, image.width, image.height, { ...scene, bodies }, look.opacity);
   ctx.save();
   ctx.globalAlpha = look.opacity;
-  for (const pixel of scene.dots) fillDot(ctx, pixel);
-  drawBodies(ctx, image, bodies);
   drawGuess(ctx, image, links);
-  drawSent(ctx, image, scene.sent);
-  if (!scene.axes || scene.axes.arrows.length === 0) {
-    ctx.restore();
-    return;
-  }
-  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
-  const line = 2.5 * px;
-  ctx.beginPath();
-  ctx.fillStyle = "#ffffff";
-  ctx.arc(scene.axes.origin.u, scene.axes.origin.v, 3 * px, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.font = `${14 * px}px sans-serif`;
-  for (const arrow of scene.axes.arrows) {
-    const color = AXIS_COLOR[arrow.name];
-    strokeArrow(ctx, color, scene.axes.origin, arrow.tip, line);
-    const angle = Math.atan2(arrow.tip.v - scene.axes.origin.v, arrow.tip.u - scene.axes.origin.u);
-    ctx.fillStyle = color;
-    ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
-  }
   ctx.restore();
-}
-
-function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDraw) {
-  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0) return;
-  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
-  const line = 2.5 * px;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  for (const fin of sent.fins) fillFin(ctx, fin);
-  ctx.strokeStyle = "#e6e6e6";
-  ctx.lineWidth = line;
-  for (const points of sent.lines) strokePath(ctx, points);
-  for (const fin of sent.fins) {
-    strokePath(ctx, fin.ribbon, "#ffffff", px, true);
-    ctx.strokeStyle = AXIS_COLOR[fin.name];
-    ctx.lineWidth = 2 * px;
-    ctx.beginPath();
-    for (const rib of fin.ribs) {
-      ctx.moveTo(rib.origin.u, rib.origin.v);
-      ctx.lineTo(rib.tip.u, rib.tip.v);
-    }
-    ctx.stroke();
-  }
-  for (const pixel of sent.dots) fillDot(ctx, pixel);
-  for (const triad of sent.triads) {
-    for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
-  }
-}
-
-function fillFin(ctx: CanvasRenderingContext2D, fin: SentDraw["fins"][number]) {
-  if (fin.ribbon.length < 3) return;
-  trace(ctx, fin.ribbon, true);
-  ctx.save();
-  ctx.globalAlpha *= 0.3;
-  ctx.fillStyle = AXIS_COLOR[fin.name];
-  ctx.fill();
-  ctx.restore();
-}
-
-function strokePath(ctx: CanvasRenderingContext2D, points: readonly Pixel[], color?: string, width?: number, close = false) {
-  if (color) ctx.strokeStyle = color;
-  if (width !== undefined) ctx.lineWidth = width;
-  trace(ctx, points, close);
-  ctx.stroke();
-}
-
-function trace(ctx: CanvasRenderingContext2D, points: readonly Pixel[], close: boolean) {
-  const first = points[0];
-  if (!first) return;
-  ctx.beginPath();
-  ctx.moveTo(first.u, first.v);
-  for (const point of points.slice(1)) ctx.lineTo(point.u, point.v);
-  if (close) ctx.closePath();
-}
-
-function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: readonly BodyMark[]) {
-  if (bodies.length === 0) return;
-  const px = 1 / shownScale(ctx.canvas, image.width, image.height);
-  ctx.lineCap = "round";
-  ctx.lineWidth = 2 * px;
-  for (let index = 0; index < bodies.length; index += 1) {
-    const body = bodies[index];
-    if (!body || body.dots.length === 0) continue;
-    const color = BODY_COLOR[index % BODY_COLOR.length] ?? "#6ab7ff";
-    let u = 0;
-    let v = 0;
-    for (const dot of body.dots) {
-      u += dot.u;
-      v += dot.v;
-    }
-    u /= body.dots.length;
-    v /= body.dots.length;
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    for (const dot of body.dots) {
-      ctx.moveTo(u, v);
-      ctx.lineTo(dot.u, dot.v);
-    }
-    ctx.stroke();
-    for (const dot of body.dots) {
-      ctx.beginPath();
-      ctx.arc(dot.u, dot.v, 4 * px, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
 }
 
 function guessLinks(
@@ -1040,21 +878,6 @@ function drawGuess(
     const span = Math.hypot(dx, dy) || 1;
     ctx.fillText(link.id, link.to.u + (dx / span) * 12 * px, link.to.v + (dy / span) * 12 * px);
   }
-}
-
-function strokeArrow(ctx: CanvasRenderingContext2D, color: string, from: Pixel, to: Pixel, line: number) {
-  const angle = Math.atan2(to.v - from.v, to.u - from.u);
-  const head = line * 6;
-  ctx.lineWidth = line;
-  ctx.strokeStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(from.u, from.v);
-  ctx.lineTo(to.u, to.v);
-  ctx.moveTo(to.u, to.v);
-  ctx.lineTo(to.u - head * Math.cos(angle - 0.45), to.v - head * Math.sin(angle - 0.45));
-  ctx.moveTo(to.u, to.v);
-  ctx.lineTo(to.u - head * Math.cos(angle + 0.45), to.v - head * Math.sin(angle + 0.45));
-  ctx.stroke();
 }
 
 function shownScale(canvas: HTMLCanvasElement, width: number, height: number): number {
@@ -1107,13 +930,6 @@ function placeReticle(
   );
   if (!box) return null;
   return { left: box.left, top: box.top, size: Math.max(box.size, 1) };
-}
-
-function fillDot(ctx: CanvasRenderingContext2D, pixel: Pixel) {
-  ctx.beginPath();
-  ctx.fillStyle = "#eceae4";
-  ctx.arc(pixel.u, pixel.v, 3, 0, Math.PI * 2);
-  ctx.fill();
 }
 
 function copyMarker(marker: Marker): Marker {

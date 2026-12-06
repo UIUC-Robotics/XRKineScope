@@ -1,5 +1,7 @@
 import { project, type Lens, type Pixel, type Rigid, type Vec3 } from "./anchors";
 
+export type Place = (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null;
+
 export type SceneFrame = "mocap_world" | "camera";
 
 export type SceneSample =
@@ -113,6 +115,7 @@ export function projectSent(
   cameraPose: Rigid,
   samples: readonly SceneSample[],
   layers: SceneLayers,
+  place: Place = project,
 ): SentDraw {
   const dots: Pixel[] = [];
   const lines: Pixel[][] = [];
@@ -123,17 +126,17 @@ export function projectSent(
     const pose = sample.frame === "camera" ? CAMERA_FRAME : cameraPose;
     if (sample.kind === "point_cloud") {
       for (const position of sample.positions) {
-        const pixel = project(lens, pose, position);
+        const pixel = place(lens, pose, position);
         if (pixel) dots.push(pixel);
       }
       continue;
     }
     if (sample.kind === "pose") {
-      const triad = projectTriad(lens, pose, label(sample.stream), sample.position, sample.rotation, POSE_AXIS_M);
+      const triad = projectTriad(lens, pose, label(sample.stream), sample.position, sample.rotation, POSE_AXIS_M, place);
       if (triad) triads.push(triad);
       continue;
     }
-    const posture = projectPosture(lens, pose, sample.positions, sample.rotations);
+    const posture = projectPosture(lens, pose, sample.positions, sample.rotations, place);
     lines.push(...posture.lines);
     fins.push(...posture.fins);
   }
@@ -154,6 +157,7 @@ function projectPosture(
   pose: Rigid,
   positions: readonly Vec3[],
   rotations: readonly Quat[],
+  place: Place,
 ): { lines: Pixel[][]; fins: Fin[] } {
   const lines: Pixel[][] = [];
   const fins: Fin[] = [];
@@ -182,7 +186,7 @@ function projectPosture(
   for (let index = 0; index < positions.length; index += 1) {
     const position = positions[index];
     const rotation = rotations[index];
-    const station = position && rotation ? projectStation(lens, pose, position, rotation) : null;
+    const station = position && rotation ? projectStation(lens, pose, position, rotation, place) : null;
     if (!station) {
       flush();
       continue;
@@ -198,13 +202,14 @@ function projectStation(
   pose: Rigid,
   position: Vec3,
   rotation: Quat,
+  place: Place,
 ): { center: Pixel; tips: readonly [Pixel, Pixel, Pixel] } | null {
-  const center = project(lens, pose, position);
+  const center = place(lens, pose, position);
   if (!center) return null;
   const tips: Pixel[] = [];
   for (const [, axis] of AXES) {
     const turned = rotate(rotation, [axis[0] * FIN_M, axis[1] * FIN_M, axis[2] * FIN_M]);
-    const tip = project(lens, pose, [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]]);
+    const tip = place(lens, pose, [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]]);
     if (!tip) return null;
     tips.push(tip);
   }
@@ -222,13 +227,14 @@ function projectTriad(
   position: Vec3,
   rotation: Quat,
   length: number,
+  place: Place,
 ): Triad | null {
-  const origin = project(lens, pose, position);
+  const origin = place(lens, pose, position);
   if (!origin) return null;
   const arrows: { name: "x" | "y" | "z"; tip: Pixel }[] = [];
   for (const [axisName, axis] of AXES) {
     const turned = rotate(rotation, [axis[0] * length, axis[1] * length, axis[2] * length]);
-    const tip = project(lens, pose, [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]]);
+    const tip = place(lens, pose, [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]]);
     if (tip) arrows.push({ name: axisName, tip });
   }
   if (arrows.length === 0) return null;

@@ -368,8 +368,12 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
   };
   await writeFile(jsonPathFor(cameraPath), `${JSON.stringify(sidecar)}\n`);
   let lookApplied: boolean | null = null;
-  if (take.look && (take.look.contrast !== 1 || (take.look.debug && take.look.opacity > 0))) {
+  if (take.look && !take.painted && (take.look.contrast !== 1 || (take.look.debug && take.look.opacity > 0))) {
     lookApplied = await applySavedLook(cameraPath, take.look, take.overlay, take.width, take.height);
+  }
+  if (take.painted) {
+    sendJson(res, 200, { file: take.file, data: null, look: true });
+    return;
   }
   const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
   const extrinsic = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
@@ -605,6 +609,8 @@ function accept(relay: Relay, socket: WebSocket) {
         } else {
           looseCamera += 1;
           bindPhone(relay, socket, route.camera ?? `phone-${looseCamera}`);
+          if (relay.markerText && socket.readyState === WebSocket.OPEN) socket.send(relay.markerText);
+          if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
         }
         return;
       }
@@ -617,6 +623,9 @@ function accept(relay: Relay, socket: WebSocket) {
                 opacity: route.look.opacity,
                 debug: route.look.debug,
                 stream: route.look.stream,
+                origin: route.look.origin,
+                bodies: route.look.bodies,
+                markers: route.look.markers,
               }
             : { command: route.command },
         );
@@ -863,6 +872,14 @@ function publishScene(relay: Relay, value: unknown) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(message);
   }
+  sendPhones(relay, message);
+}
+
+function sendPhones(relay: Relay, text: string) {
+  for (const phone of relay.phones.keys()) {
+    if (phone.readyState !== WebSocket.OPEN) continue;
+    phone.send(text);
+  }
 }
 
 function publishMarkers(relay: Relay, text: string) {
@@ -881,6 +898,7 @@ function publishMarkers(relay: Relay, text: string) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(text);
   }
+  sendPhones(relay, text);
 }
 
 function isDesktopRole(text: string): boolean {
@@ -949,6 +967,7 @@ function acceptIngest(relay: Relay, socket: WebSocket) {
       if (desktop.readyState !== WebSocket.OPEN) continue;
       desktop.send(message);
     }
+    sendPhones(relay, message);
   });
   const drop = () => {
     relay.ingestDesktops.delete(socket);
