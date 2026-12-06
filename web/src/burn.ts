@@ -54,7 +54,17 @@ function probeVideo(file: string): Promise<VideoInfo | null> {
     try {
       child = spawn(
         "ffprobe",
-        ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "json", file],
+        [
+          "-v",
+          "error",
+          "-select_streams",
+          "v:0",
+          "-show_entries",
+          "stream=width,height,avg_frame_rate:stream_side_data=rotation",
+          "-of",
+          "json",
+          file,
+        ],
         { stdio: ["ignore", "pipe", "ignore"] },
       );
     } catch {
@@ -84,13 +94,31 @@ function readProbe(text: string): VideoInfo | null {
   if (typeof value !== "object" || value === null || !("streams" in value) || !Array.isArray(value.streams)) return null;
   const stream = value.streams[0];
   if (typeof stream !== "object" || stream === null) return null;
-  const width = "width" in stream ? stream.width : 0;
-  const height = "height" in stream ? stream.height : 0;
+  const storedWidth = "width" in stream ? stream.width : 0;
+  const storedHeight = "height" in stream ? stream.height : 0;
   const rate = "avg_frame_rate" in stream ? stream.avg_frame_rate : "";
-  if (typeof width !== "number" || typeof height !== "number" || typeof rate !== "string") return null;
+  if (typeof storedWidth !== "number" || typeof storedHeight !== "number" || typeof rate !== "string") return null;
   const fps = frameRate(rate);
+  const turned = quarterTurn(rotationOf(stream));
+  const width = turned ? storedHeight : storedWidth;
+  const height = turned ? storedWidth : storedHeight;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2 || fps === null) return null;
   return { width, height, rate, fps };
+}
+
+function rotationOf(stream: object): number {
+  if (!("side_data_list" in stream) || !Array.isArray(stream.side_data_list)) return 0;
+  for (const item of stream.side_data_list) {
+    if (typeof item === "object" && item !== null && "rotation" in item && typeof item.rotation === "number") {
+      return item.rotation;
+    }
+  }
+  return 0;
+}
+
+function quarterTurn(rotation: number): boolean {
+  const turns = ((rotation % 360) + 360) % 360;
+  return Math.abs(turns - 90) < 1 || Math.abs(turns - 270) < 1;
 }
 
 function frameRate(rate: string): number | null {
@@ -99,6 +127,22 @@ function frameRate(rate: string): number | null {
   const den = denText === undefined ? 1 : Number(denText);
   if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0 || num <= 0) return null;
   return num / den;
+}
+
+export async function bakeFrames(
+  input: string,
+  output: string,
+  paint: (frame: Uint8Array, index: number, fps: number, width: number, height: number) => void,
+): Promise<boolean> {
+  const info = await probeVideo(input);
+  if (!info) return false;
+  const frameBytes = info.width * info.height * 3;
+  if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) return false;
+  const ok = await transcode(input, output, info, frameBytes, (frame, index) => {
+    paint(frame, index, info.fps, info.width, info.height);
+  });
+  if (!ok) await rm(output, { force: true });
+  return ok;
 }
 
 export async function bakePicture(

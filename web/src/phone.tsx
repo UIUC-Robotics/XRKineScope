@@ -4,8 +4,10 @@ import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { phoneReconnectMs } from "./link";
 import { parseCommand, parseLook, type PictureLook } from "./control";
+import { parseCloud, parseExtrinsic, type Extrinsic, type Marker } from "./anchors";
 import { formatMotion, motionSample } from "./motion";
-import { debugFigures, projectSent, type SentDraw } from "./scene";
+import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
 import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
@@ -56,6 +58,8 @@ function PhoneApp() {
   cameraRef.current = cameraId ?? "";
   const commands = useRef<(command: "photo" | "record") => void>(() => undefined);
   const [session, dispatch] = useReducer(reduceApp, initialSession);
+  const cacheRef = useRef(session.cache);
+  cacheRef.current = session.cache;
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +70,18 @@ function PhoneApp() {
   const [glance, setGlance] = useState<Glance>("off");
   const [figureOpacity, setFigureOpacity] = useState(1);
   const [streamOn, setStreamOn] = useState(true);
-  const lookRef = useRef<PictureLook>({ contrast: 1, opacity: 1, debug: false, stream: true });
+  const lookRef = useRef<PictureLook>({
+    contrast: 1,
+    opacity: 1,
+    debug: false,
+    stream: true,
+    origin: true,
+    bodies: true,
+    markers: true,
+  });
+  const markersRef = useRef<readonly Marker[]>([]);
+  const samplesRef = useRef<readonly SceneSample[]>([]);
+  const extrinsicRef = useRef<Extrinsic | null>(null);
   const [motion, setMotion] = useState<string | null>(null);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
@@ -150,10 +165,12 @@ function PhoneApp() {
   useEffect(() => {
     if (!cameraId) {
       dispatch({ type: "loaded", cache: null });
+      extrinsicRef.current = null;
       setLoadSettled(false);
       return undefined;
     }
     dispatch({ type: "loaded", cache: null });
+    extrinsicRef.current = null;
     setLoadSettled(false);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
@@ -164,6 +181,13 @@ function PhoneApp() {
         if (!res.ok) throw new Error("Could not load the saved calibration.");
         const cache = cacheFromBody(await readJson(res));
         if (!cancelled) dispatch({ type: "loaded", cache });
+        const poseRes = await fetch(`/api/extrinsic?camera=${encodeURIComponent(cameraId)}`, { signal: controller.signal });
+        const poseBody = poseRes.ok ? await readJson(poseRes) : null;
+        const wrapped =
+          poseBody && typeof poseBody === "object" && poseBody !== null && "extrinsic" in poseBody
+            ? poseBody.extrinsic
+            : null;
+        if (!cancelled) extrinsicRef.current = parseExtrinsic(wrapped);
       } catch {
         if (!cancelled) dispatch({ type: "load-failed", notice: "Could not load the saved calibration." });
       } finally {
@@ -205,7 +229,23 @@ function PhoneApp() {
           return;
         }
         const look = parseLook(event.data);
-        if (look) holdLook(look);
+        if (look) {
+          holdLook(look);
+          return;
+        }
+        let value: unknown;
+        try {
+          value = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        const cloud = parseCloud(value);
+        if (cloud) {
+          markersRef.current = cloud;
+          return;
+        }
+        const scene = parseSceneMessage(value);
+        if (scene) samplesRef.current = scene;
       };
       ws.onclose = (event) => {
         if (!alive || socket !== ws) return;
@@ -422,7 +462,16 @@ function PhoneApp() {
       const straight = await undistortImageData(image, cache);
       const look = savedLook();
       applyContrast(straight.data, look.contrast);
-      const blob = await imageJpeg(straight, 0.92, look.debug && look.opacity > 0 ? strokePx(video, straight.width, straight.height) : 0, look.opacity);
+      const overlay = projectOverlay(
+        straight.width,
+        straight.height,
+        cache,
+        extrinsicRef.current,
+        markersRef.current,
+        samplesRef.current,
+        look,
+      );
+      const blob = await imageJpeg(straight, 0.92, overlay, look.opacity);
       if (!blob) {
         tell({ status: "Could not save the image." });
         return;
@@ -471,8 +520,7 @@ function PhoneApp() {
     const startedDate = Date.now();
     let recorder: MediaRecorder;
     try {
-      const recorded = new MediaStream([track]);
-      recorder = openRecorder(recorded, preferredMime(), recordBits(width, height, frameRate ?? 30));
+      recorder = openRecorder(new MediaStream([track]), preferredMime(), recordBits(width, height, frameRate ?? 30));
     } catch (caught) {
       tell({ status: errorText(caught) });
       return;
@@ -544,11 +592,10 @@ function PhoneApp() {
         return;
       }
       const look = savedLook();
-      const overlay = look.debug && look.opacity > 0 ? await debugPng(videoRef.current, look.opacity) : null;
       const noted = await fetch("/api/takes", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, overlay }),
+        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look }),
       });
       const body = noted.ok ? await readJson(noted) : null;
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
@@ -645,6 +692,9 @@ function PhoneApp() {
       opacity: look.opacity,
       debug: figures && look.stream,
       stream: look.stream,
+      origin: look.origin,
+      bodies: look.bodies,
+      markers: look.markers,
     };
   }
 
@@ -877,14 +927,14 @@ function videoImage(video: HTMLVideoElement): ImageData | null {
   return ctx.getImageData(0, 0, width, height);
 }
 
-function imageJpeg(image: ImageData, quality: number, px = 0, opacity = 0): Promise<Blob | null> {
+function imageJpeg(image: ImageData, quality: number, overlay: OverlayDraw, opacity: number): Promise<Blob | null> {
   const canvas = document.createElement("canvas");
   canvas.width = image.width;
   canvas.height = image.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return Promise.resolve(null);
   ctx.putImageData(image, 0, 0);
-  if (px > 0 && opacity > 0) drawDebug(ctx, opacity, px);
+  paintOverlay(ctx, image.width, image.height, overlay, opacity);
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
   });
@@ -1021,40 +1071,6 @@ function captureUrl(kind: "photos" | "clips", camera: string): string {
 }
 
 const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
-
-function strokePx(video: HTMLVideoElement, width: number, height: number): number {
-  const rect = video.getBoundingClientRect();
-  const shown = Math.min(rect.width / width, rect.height / height);
-  return 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
-}
-
-function debugPng(video: HTMLVideoElement | null, opacity: number): Promise<string | null> {
-  if (!video || opacity <= 0) return Promise.resolve(null);
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  if (width === 0 || height === 0) return Promise.resolve(null);
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  paintDebug(canvas, opacity, strokePx(video, width, height));
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        resolve(null);
-        return;
-      }
-      void blob.arrayBuffer().then((bytes) => resolve(base64(new Uint8Array(bytes))));
-    }, "image/png");
-  });
-}
-
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(text);
-}
 
 function paintDebug(canvas: HTMLCanvasElement, opacity: number, px = pixelScale(canvas)) {
   const ctx = canvas.getContext("2d");

@@ -42,6 +42,11 @@ it("times a file frame from the camera callbacks", () => {
   expect(mediaTimeAt(stamps, 10, 20)).toBeCloseTo(5.5);
   expect(dateForMediaTime(stamps, 5.5, 0)).toBe(1500);
   expect(dateForMediaTime([], 0.5, 1000)).toBe(1500);
+  const live = [
+    { mediaTime: 0, date: 1000 },
+    { mediaTime: 0, date: 1100 },
+  ];
+  expect(dateForMediaTime(live, 0.5, 0)).toBe(1500);
 });
 
 it("picks the marker sample closest to a frame", () => {

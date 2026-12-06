@@ -26,9 +26,10 @@ import {
 import { markersFromNatNet } from "./src/natnet";
 import { rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { VrpnSession } from "./src/vrpn";
-import { bakePicture, burnDots, readRgba } from "./src/burn";
+import { bakeFrames } from "./src/burn";
+import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
 import { textRoute, type PictureLook } from "./src/control";
-import { dotsForFrame, lensOnFrame, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
+import { dateForMediaTime, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
 
@@ -60,6 +61,8 @@ type TakeLog = {
   phoneDate: number;
   serverDate: number;
   markers: TimedMarkers[];
+  looks: TimedLook[];
+  scenes: TimedScene[];
 };
 
 type PhoneLink = {
@@ -77,6 +80,7 @@ type Relay = {
   samples: Map<string, SceneSample>;
   ingestDesktops: Set<WebSocket>;
   takes: Map<string, TakeLog>;
+  look: PictureLook | null;
 };
 
 type RouteContext = {
@@ -357,6 +361,8 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
   const phoneDate = log?.phoneDate ?? take.startedDate;
   const serverDate = log?.serverDate ?? take.startedDate;
   const markers = log?.markers ?? [];
+  const looks = log?.looks ?? [];
+  const scenes = log?.scenes ?? [];
   const sidecar = {
     file: take.file,
     startedDate: take.startedDate,
@@ -365,36 +371,27 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
     frameRate: take.frameRate,
     frames: take.frames,
     markers,
+    looks,
+    scenes,
   };
   await writeFile(jsonPathFor(cameraPath), `${JSON.stringify(sidecar)}\n`);
-  let lookApplied: boolean | null = null;
-  if (take.look && (take.look.contrast !== 1 || (take.look.debug && take.look.opacity > 0))) {
-    lookApplied = await applySavedLook(cameraPath, take.look, take.overlay, take.width, take.height);
-  }
   const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
-  const extrinsic = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
-  const pose = extrinsic ? parseExtrinsic(extrinsic) : null;
-  if (!cache || !pose || markers.length === 0) {
-    sendJson(res, 200, { file: take.file, data: null, look: lookApplied });
-    return;
+  const extrinsicFile = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
+  const extrinsic = extrinsicFile ? parseExtrinsic(extrinsicFile) : null;
+  let lookApplied: boolean | null = null;
+  if (!take.painted && takeNeedsBake(take.look, looks, markers, scenes, extrinsic)) {
+    lookApplied = await bakeSavedTake(cameraPath, (frame, index, fps, width, height) => {
+      const onPhone = dateForMediaTime(take.frames, mediaTimeAt(take.frames, index, fps), phoneDate);
+      paintTakeFrame(frame, width, height, serverDate + (onPhone - phoneDate), cache, extrinsic, looks, markers, scenes, take.look);
+    });
   }
-  const dataName = take.file.replace(/\.[^.]+$/, "-data.mp4");
-  const drawn = await burnDots(cameraPath, join(capturesDir, dataName), (frame, fps, width, height) => {
-    const lens = lensOnFrame(cache, width, height);
-    if (!lens) return [];
-    return dotsForFrame(lens, pose.pose, markers, take.frames, phoneDate, serverDate, mediaTimeAt(take.frames, frame, fps));
-  });
-  sendJson(res, 200, { file: take.file, data: drawn ? dataName : null, look: lookApplied });
+  sendJson(res, 200, { file: take.file, data: null, look: lookApplied });
 }
 
-async function applySavedLook(
+async function bakeSavedTake(
   cameraPath: string,
-  look: PictureLook,
-  overlay: string | null,
-  width: number,
-  height: number,
+  paint: (frame: Uint8Array, index: number, fps: number, width: number, height: number) => void,
 ): Promise<boolean> {
-  if (look.debug && look.opacity > 0 && !overlay) return false;
   const raw = `${cameraPath}.raw`;
   try {
     await stat(raw);
@@ -404,17 +401,7 @@ async function applySavedLook(
   }
   const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
   const temp = join(tmpdir(), `xrk-bake-${Date.now()}${ext}`);
-  let rgba: Uint8Array | null = null;
-  if (overlay && look.debug && look.opacity > 0) {
-    const png = `${temp}.png`;
-    const bytes = Buffer.from(overlay, "base64");
-    if (bytes.length < 8 || bytes[0] !== 0x89) return false;
-    await writeFile(png, bytes);
-    rgba = await readRgba(png, width, height);
-    await rm(png, { force: true });
-    if (!rgba) return false;
-  }
-  const baked = await bakePicture(raw, temp, look.contrast, rgba, width, height);
+  const baked = await bakeFrames(raw, temp, paint);
   if (!baked) return false;
   await copyFile(temp, cameraPath);
   await rm(temp, { force: true });
@@ -583,6 +570,7 @@ function createRelay(): Relay {
     samples: new Map(),
     ingestDesktops: new Set(),
     takes: new Map(),
+    look: null,
   };
 }
 
@@ -605,10 +593,13 @@ function accept(relay: Relay, socket: WebSocket) {
         } else {
           looseCamera += 1;
           bindPhone(relay, socket, route.camera ?? `phone-${looseCamera}`);
+          if (relay.markerText && socket.readyState === WebSocket.OPEN) socket.send(relay.markerText);
+          if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
         }
         return;
       }
       if (route.kind === "command") {
+        if (route.look) rememberLook(relay, route.look);
         const outbound = JSON.stringify(
           route.look
             ? {
@@ -617,6 +608,9 @@ function accept(relay: Relay, socket: WebSocket) {
                 opacity: route.look.opacity,
                 debug: route.look.debug,
                 stream: route.look.stream,
+                origin: route.look.origin,
+                bodies: route.look.bodies,
+                markers: route.look.markers,
               }
             : { command: route.command },
         );
@@ -633,6 +627,7 @@ function accept(relay: Relay, socket: WebSocket) {
         return;
       }
       if (route.kind === "look") {
+        rememberLook(relay, route.look);
         const outbound = JSON.stringify(route.look);
         for (const phone of relay.phones.keys()) {
           if (phone.readyState !== WebSocket.OPEN) continue;
@@ -647,7 +642,14 @@ function accept(relay: Relay, socket: WebSocket) {
           if (route.note.recording === true && route.note.takeId) {
             // shortcut: server time minus this phone date includes one network delay, replace with a fitted clock if dots lag the motion.
             const phoneDate = route.note.date ?? Date.now();
-            relay.takes.set(route.note.takeId, { phoneDate, serverDate: Date.now(), markers: [] });
+            const serverDate = Date.now();
+            relay.takes.set(route.note.takeId, {
+              phoneDate,
+              serverDate,
+              markers: seedMarkers(relay, serverDate),
+              looks: relay.look ? [{ date: serverDate, look: relay.look }] : [],
+              scenes: relay.samples.size > 0 ? [{ date: serverDate, samples: [...relay.samples.values()] }] : [],
+            });
             link.takeId = route.note.takeId;
             while (relay.takes.size > 8) {
               const oldest = relay.takes.keys().next().value;
@@ -858,11 +860,53 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
 
 function publishScene(relay: Relay, value: unknown) {
   if (!rememberSample(relay.samples, value)) return;
+  noteScene(relay);
   const message = sceneMessage(relay.samples);
   for (const desktop of relay.ingestDesktops) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(message);
   }
+  sendPhones(relay, message);
+}
+
+function sendPhones(relay: Relay, text: string) {
+  for (const phone of relay.phones.keys()) {
+    if (phone.readyState !== WebSocket.OPEN) continue;
+    phone.send(text);
+  }
+}
+
+function rememberLook(relay: Relay, look: PictureLook) {
+  relay.look = look;
+  const date = Date.now();
+  for (const link of relay.phones.values()) {
+    if (!link.takeId) continue;
+    const take = relay.takes.get(link.takeId);
+    if (take && take.looks.length < 100_000) take.looks.push({ date, look });
+  }
+}
+
+function noteScene(relay: Relay) {
+  let active = false;
+  for (const link of relay.phones.values()) {
+    if (link.takeId) {
+      active = true;
+      break;
+    }
+  }
+  if (!active) return;
+  const samples = [...relay.samples.values()];
+  const date = Date.now();
+  for (const link of relay.phones.values()) {
+    if (!link.takeId) continue;
+    const take = relay.takes.get(link.takeId);
+    if (take && take.scenes.length < 100_000) take.scenes.push({ date, samples });
+  }
+}
+
+function seedMarkers(relay: Relay, date: number): TimedMarkers[] {
+  const cloud = relay.markerText ? parseCloud(parseJsonText(relay.markerText)) : null;
+  return cloud ? [{ date, markers: cloud }] : [];
 }
 
 function publishMarkers(relay: Relay, text: string) {
@@ -881,6 +925,7 @@ function publishMarkers(relay: Relay, text: string) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(text);
   }
+  sendPhones(relay, text);
 }
 
 function isDesktopRole(text: string): boolean {
@@ -944,11 +989,13 @@ function acceptIngest(relay: Relay, socket: WebSocket) {
       return;
     }
     if (!rememberSample(relay.samples, parseJsonText(text))) return;
+    noteScene(relay);
     const message = sceneMessage(relay.samples);
     for (const desktop of relay.ingestDesktops) {
       if (desktop.readyState !== WebSocket.OPEN) continue;
       desktop.send(message);
     }
+    sendPhones(relay, message);
   });
   const drop = () => {
     relay.ingestDesktops.delete(socket);

@@ -18,6 +18,9 @@ export type PictureLook = {
   readonly opacity: number;
   readonly debug: boolean;
   readonly stream: boolean;
+  readonly origin: boolean;
+  readonly bodies: boolean;
+  readonly markers: boolean;
 };
 
 export type TextRoute =
@@ -51,7 +54,11 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   if (typeof contrast !== "number" || !Number.isFinite(contrast) || contrast < 0 || contrast > 2) return null;
   if (typeof opacity !== "number" || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) return null;
   if (typeof debug !== "boolean" || typeof stream !== "boolean") return null;
-  return { contrast, opacity, debug, stream };
+  const origin = value.origin === undefined ? true : value.origin;
+  const bodies = value.bodies === undefined ? true : value.bodies;
+  const markers = value.markers === undefined ? true : value.markers;
+  if (typeof origin !== "boolean" || typeof bodies !== "boolean" || typeof markers !== "boolean") return null;
+  return { contrast, opacity, debug, stream, origin, bodies, markers };
 }
 
 export function parseLook(text: string): PictureLook | null {

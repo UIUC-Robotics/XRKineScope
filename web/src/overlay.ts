@@ -18,6 +18,7 @@ export type TakeRequest = {
   readonly camera: string | null;
   readonly look: PictureLook | null;
   readonly overlay: string | null;
+  readonly painted: boolean;
 };
 
 const FILE_NAME = /^(?:[A-Za-z0-9_-]{1,64}\/)?clip-\d+\.(mp4|webm|mov|ogv)$/;
@@ -51,6 +52,7 @@ export function dateForMediaTime(stamps: readonly FrameStamp[], mediaTime: numbe
   const first = stamps[0];
   const last = stamps[stamps.length - 1];
   if (!first || !last) return startedDate + mediaTime * 1000;
+  if (!(last.mediaTime > first.mediaTime)) return first.date + (mediaTime - first.mediaTime) * 1000;
   if (stamps.length === 1 || mediaTime <= first.mediaTime) return first.date + (mediaTime - first.mediaTime) * 1000;
   if (mediaTime >= last.mediaTime) return last.date + (mediaTime - last.mediaTime) * 1000;
   let lo = 0;
@@ -139,6 +141,11 @@ export function parseTake(value: unknown): TakeRequest | null {
     if (typeof value.overlay !== "string" || value.overlay.length === 0 || value.overlay.length > 40_000_000) return null;
     overlay = value.overlay;
   }
+  let painted = false;
+  if (value.painted !== undefined) {
+    if (typeof value.painted !== "boolean") return null;
+    painted = value.painted;
+  }
   if (!Array.isArray(value.frames) || value.frames.length > 200_000) return null;
   const frames: FrameStamp[] = [];
   for (const frame of value.frames) {
@@ -157,6 +164,7 @@ export function parseTake(value: unknown): TakeRequest | null {
     camera,
     look,
     overlay,
+    painted,
   };
 }
 
