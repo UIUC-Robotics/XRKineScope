@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -59,6 +59,40 @@ async function bakedLook(ext: string): Promise<boolean> {
   return true;
 }
 
+it.skipIf(ffmpeg.status !== 0)("plays a quarter-turn phone clip in the upright frame", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "xrk-turn-"));
+  const coded = join(directory, "coded.mp4");
+  const input = join(directory, "in.mp4");
+  const output = join(directory, "out.mp4");
+  const made = spawnSync(
+    "ffmpeg",
+    [
+      "-y",
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=48x32:r=10:d=0.2",
+      "-vf",
+      "drawbox=x=0:y=0:w=16:h=16:color=white:t=fill",
+      "-frames:v",
+      "2",
+      coded,
+    ],
+    { stdio: "ignore" },
+  );
+  expect(made.status).toBe(0);
+  tagQuarterTurn(coded, input);
+  const baked = await bakePicture(input, output, 1, null, 0, 0);
+  expect(baked).toBe(true);
+  const source = await shownFrame(input, join(directory, "source.png"));
+  const result = await shownFrame(output, join(directory, "result.png"));
+  expect(result.width).toBe(source.width);
+  expect(result.height).toBe(source.height);
+  expect(channelDrift(source.rgb, result.rgb)).toBeLessThan(20);
+});
+
 it("keeps a clear overlay pixel off the picture", () => {
   const rgb = new Uint8Array([10, 20, 30]);
   blendOverlay(rgb, 1, 1, new Uint8Array([255, 0, 0, 0]));
@@ -90,6 +124,42 @@ it.skipIf(ffmpeg.status !== 0)("draws on a clip without changing its frame rate"
   expect(center[1]).toBeGreaterThan(180);
   expect(center[2]).toBeGreaterThan(180);
 });
+
+function tagQuarterTurn(from: string, to: string): void {
+  const copy = Buffer.from(readFileSync(from));
+  const typeAt = copy.indexOf(Buffer.from("tkhd"));
+  if (typeAt < 0) throw new Error("The coded clip has no track header.");
+  const version = copy[typeAt + 4];
+  const matrixAt = typeAt + (version === 0 ? 44 : 56);
+  const turned = Buffer.from([
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+  ]);
+  copy.set(turned, matrixAt);
+  writeFileSync(to, copy);
+}
+
+function shownFrame(file: string, png: string): Promise<{ width: number; height: number; rgb: Uint8Array }> {
+  const made = spawnSync("ffmpeg", ["-y", "-v", "error", "-i", file, "-frames:v", "1", png], { stdio: "ignore" });
+  if (made.status !== 0) return Promise.reject(new Error("Could not show the frame."));
+  const probe = spawnSync(
+    "ffprobe",
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", png],
+    { encoding: "utf8" },
+  );
+  if (probe.status !== 0) return Promise.reject(new Error("Could not measure the shown frame."));
+  const [widthText, heightText] = probe.stdout.trim().split(",");
+  const width = Number(widthText);
+  const height = Number(heightText);
+  return frameRgb(png, width, height).then((rgb) => ({ width, height, rgb }));
+}
+
+function channelDrift(left: Uint8Array, right: Uint8Array): number {
+  const count = Math.min(left.length, right.length);
+  let drift = 0;
+  for (let index = 0; index < count; index += 1) drift += Math.abs(left[index]! - right[index]!);
+  return count === 0 ? 255 : drift / count;
+}
 
 function frameRgb(file: string, width: number, height: number): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
