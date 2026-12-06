@@ -15,7 +15,10 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Unit tests
-        run: npm test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm test
       - name: Integration tests
         run: npm run test:integration
       - name: Browser tests

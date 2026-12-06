@@ -10,12 +10,21 @@ export type CaptureNote = {
   date?: number;
   takeId?: string;
   camera?: string;
+  motion?: string;
+};
+
+export type PictureLook = {
+  readonly contrast: number;
+  readonly opacity: number;
+  readonly debug: boolean;
+  readonly stream: boolean;
 };
 
 export type TextRoute =
   | { kind: "join"; role: "phone" | "desktop"; camera: string | null }
-  | { kind: "command"; command: CaptureCommand; camera: string | null }
+  | { kind: "command"; command: CaptureCommand; camera: string | null; look: PictureLook | null }
   | { kind: "note"; note: CaptureNote }
+  | { kind: "look"; look: PictureLook }
   | { kind: "drop" };
 
 export function textRoute(role: "phone" | "desktop" | null, text: string): TextRoute {
@@ -23,7 +32,9 @@ export function textRoute(role: "phone" | "desktop" | null, text: string): TextR
   if (joined) return { kind: "join", role: joined.role, camera: joined.camera };
   if (role === "desktop") {
     const command = parseCommand(text);
-    if (command) return { kind: "command", command: command.command, camera: command.camera };
+    if (command) return { kind: "command", command: command.command, camera: command.camera, look: command.look };
+    const look = parseLook(text);
+    if (look) return { kind: "look", look };
   }
   if (role === "phone") {
     const note = parseNote(text);
@@ -32,14 +43,34 @@ export function textRoute(role: "phone" | "desktop" | null, text: string): TextR
   return { kind: "drop" };
 }
 
-export function parseCommand(text: string): { command: CaptureCommand; camera: string | null } | null {
+export function readLook(value: Record<string, unknown>): PictureLook | null {
+  const contrast = value.contrast;
+  const opacity = value.opacity;
+  const debug = value.debug;
+  const stream = value.stream;
+  if (typeof contrast !== "number" || !Number.isFinite(contrast) || contrast < 0 || contrast > 2) return null;
+  if (typeof opacity !== "number" || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) return null;
+  if (typeof debug !== "boolean" || typeof stream !== "boolean") return null;
+  return { contrast, opacity, debug, stream };
+}
+
+export function parseLook(text: string): PictureLook | null {
+  const value = readObject(text);
+  if (!value || "command" in value) return null;
+  return readLook(value);
+}
+
+export function parseCommand(text: string): { command: CaptureCommand; camera: string | null; look: PictureLook | null } | null {
   const value = readObject(text);
   if (!value) return null;
   if (value.command !== "photo" && value.command !== "record") return null;
-  if (value.camera === undefined) return { command: value.command, camera: null };
+  const hasLook = "contrast" in value || "opacity" in value || "debug" in value || "stream" in value;
+  const look = hasLook ? readLook(value) : null;
+  if (hasLook && !look) return null;
+  if (value.camera === undefined) return { command: value.command, camera: null, look };
   const camera = parseCameraId(value.camera);
   if (!camera) return null;
-  return { command: value.command, camera };
+  return { command: value.command, camera, look };
 }
 
 export function parseCameraLinks(text: string): readonly CameraLink[] | null {
@@ -70,7 +101,8 @@ export function parseNote(text: string): CaptureNote | null {
     if (!camera) return null;
     note.camera = camera;
   }
-  if (note.status === undefined && note.recording === undefined) return null;
+  if (typeof value.motion === "string" && value.motion.length > 0 && value.motion.length <= 500) note.motion = value.motion;
+  if (note.status === undefined && note.recording === undefined && note.motion === undefined) return null;
   return note;
 }
 

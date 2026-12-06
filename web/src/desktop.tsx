@@ -1,5 +1,5 @@
 import { toCanvas } from "qrcode";
-import { useEffect, useReducer, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   MIN_ANCHORS,
@@ -37,6 +37,8 @@ import "./styles.css";
 const RING_MIN = 4;
 const RING_MAX = 240;
 const RING_STEP = 2;
+
+type Glance = "off" | "imu" | "items";
 
 type Freeze = {
   image: RgbaImage;
@@ -78,10 +80,17 @@ function DesktopApp() {
   const [bodyPick, setBodyPick] = useState<BodyPick | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   const [layout, setLayout] = useState(0);
-  const [debug, setDebug] = useState(false);
+  const [glance, setGlance] = useState<Glance>("off");
+  const [motions, setMotions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const pictureRef = useRef<HTMLCanvasElement | null>(null);
-  const debugHold = useRef<number | null>(null);
-  const debugTaps = useRef<number[]>([]);
+  const lastTap = useRef(0);
+  const glanceRef = useRef<Glance>("off");
+  const opacityRef = useRef(dataOpacity);
+  opacityRef.current = dataOpacity;
+  const contrastRef = useRef(contrast);
+  contrastRef.current = contrast;
+  const streamRef = useRef(showStream);
+  streamRef.current = showStream;
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
@@ -181,6 +190,7 @@ function DesktopApp() {
       ws.binaryType = "arraybuffer";
       ws.onopen = () => {
         ws.send(JSON.stringify({ role: "desktop" }));
+        ws.send(JSON.stringify(currentLook()));
       };
       ws.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer) {
@@ -202,6 +212,15 @@ function DesktopApp() {
         }
         const note = parseNote(event.data);
         if (!note) return;
+        if (note.motion && note.camera) {
+          const camera = note.camera;
+          const text = note.motion;
+          setMotions((current) => {
+            const next = new Map(current);
+            next.set(camera, text);
+            return next;
+          });
+        }
         if (note.camera && note.camera !== selectedRef.current) return;
         if (typeof note.status === "string") setStatus(note.status);
       };
@@ -322,9 +341,9 @@ function DesktopApp() {
       cache,
       extrinsic,
       freeze ? null : markers,
-      debug ? [...(freeze ? [] : samples), ...debugFigures()] : freeze ? [] : samples,
+      glance === "items" && showStream ? [...(freeze ? [] : samples), ...debugFigures()] : freeze ? [] : samples,
       { origin: showOrigin, bodies: showBodies, markers: showMarkers, external: showStream },
-      debug,
+      glance === "items",
     );
     const failedBodies =
       showBodies && attempt && cache && freeze
@@ -338,7 +357,7 @@ function DesktopApp() {
       failedBodies.length > 0 ? failedBodies : scene.bodies,
       { opacity: dataOpacity, contrast },
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showMarkers, showStream, attempt, phase, dataOpacity, contrast, debug]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showMarkers, showStream, attempt, phase, dataOpacity, contrast, glance]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -346,13 +365,28 @@ function DesktopApp() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    const ws = linkRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify(currentLook()));
+  }, [dataOpacity, contrast, glance, showStream]);
+
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
     if (!selected || !ws || ws.readyState !== WebSocket.OPEN) {
       setStatus("The phone is not connected.");
       return;
     }
-    ws.send(JSON.stringify({ command, camera: selected }));
+    ws.send(JSON.stringify({ command, camera: selected, ...currentLook() }));
+  }
+
+  function currentLook() {
+    return {
+      contrast: contrastRef.current,
+      opacity: opacityRef.current,
+      debug: glanceRef.current === "items",
+      stream: streamRef.current,
+    };
   }
 
   function spaceSync() {
@@ -391,36 +425,21 @@ function DesktopApp() {
     );
   }
 
-  // shortcut: one finger stays down, another taps three times within 500 ms. Double tap is the phone IMU readout.
-  function onDebugDown(event: PointerEvent<HTMLCanvasElement>) {
-    if (clickable || debugHold.current !== null) return;
-    debugHold.current = event.pointerId;
-    debugTaps.current = [];
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }
-
-  function onDebugUp(event: PointerEvent<HTMLCanvasElement>) {
-    if (event.pointerId === debugHold.current) {
-      debugHold.current = null;
-      debugTaps.current = [];
+  // shortcut: two taps within 400 ms cycle motion, debug figures, then clear. Marker clicks keep the picture while pairing.
+  function onCanvasClick(event: MouseEvent<HTMLCanvasElement>) {
+    if (clickable) {
+      onPictureClick(event);
       return;
     }
-    if (clickable || debugHold.current === null) return;
     const now = performance.now();
-    const recent = debugTaps.current.filter((time) => now - time < 500);
-    recent.push(now);
-    if (recent.length < 3) {
-      debugTaps.current = recent;
+    if (lastTap.current === 0 || now - lastTap.current > 400) {
+      lastTap.current = now;
       return;
     }
-    debugTaps.current = [];
-    setDebug((on) => !on);
-  }
-
-  function onDebugCancel(event: PointerEvent<HTMLCanvasElement>) {
-    if (event.pointerId !== debugHold.current) return;
-    debugHold.current = null;
-    debugTaps.current = [];
+    lastTap.current = 0;
+    const next: Glance = glanceRef.current === "off" ? "imu" : glanceRef.current === "imu" ? "items" : "off";
+    glanceRef.current = next;
+    setGlance(next);
   }
 
   function onPictureClick(event: MouseEvent<HTMLCanvasElement>) {
@@ -549,13 +568,13 @@ function DesktopApp() {
             className={clickable ? "fill aim" : "fill"}
             aria-label="Phone picture"
             style={{ touchAction: "none" }}
-            onClick={clickable ? onPictureClick : undefined}
-            onPointerDown={onDebugDown}
-            onPointerUp={onDebugUp}
-            onPointerCancel={onDebugCancel}
+            onClick={onCanvasClick}
             onMouseMove={clickable ? onPictureMove : undefined}
             onMouseLeave={clickable ? () => setAim(null) : undefined}
           />
+        ) : null}
+        {glance === "imu" ? (
+          <pre className="motion">{(selected && motions.get(selected)) || "No motion from the phone."}</pre>
         ) : null}
         {rings.map((ring) => (
           <div
@@ -717,7 +736,8 @@ function DesktopApp() {
             Stream
             <input type="checkbox" role="switch" checked={showStream} onChange={(event) => setShowStream(event.target.checked)} />
           </label>
-          {debug ? <p className="count">Debug figures</p> : null}
+          {glance === "imu" ? <p className="count">Phone motion</p> : null}
+          {glance === "items" ? <p className="count">Debug figures</p> : null}
         </div>
         {freeze && bodyPick ? (
           <>
@@ -887,7 +907,6 @@ function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDra
   const line = 2.5 * px;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.font = `${14 * px}px sans-serif`;
   for (const fin of sent.fins) fillFin(ctx, fin);
   ctx.strokeStyle = "#e6e6e6";
   ctx.lineWidth = line;
@@ -906,9 +925,6 @@ function drawSent(ctx: CanvasRenderingContext2D, image: RgbaImage, sent: SentDra
   for (const pixel of sent.dots) fillDot(ctx, pixel);
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
-    if (!triad.name) continue;
-    ctx.fillStyle = "#f4f4f6";
-    ctx.fillText(triad.name, triad.origin.u + 8 * px, triad.origin.v - 8 * px);
   }
 }
 
@@ -943,7 +959,6 @@ function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: rea
   const px = 1 / shownScale(ctx.canvas, image.width, image.height);
   ctx.lineCap = "round";
   ctx.lineWidth = 2 * px;
-  ctx.font = `${14 * px}px sans-serif`;
   for (let index = 0; index < bodies.length; index += 1) {
     const body = bodies[index];
     if (!body || body.dots.length === 0) continue;
@@ -969,7 +984,6 @@ function drawBodies(ctx: CanvasRenderingContext2D, image: RgbaImage, bodies: rea
       ctx.arc(dot.u, dot.v, 4 * px, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillText(body.name, u + 8 * px, v - 8 * px);
   }
 }
 
