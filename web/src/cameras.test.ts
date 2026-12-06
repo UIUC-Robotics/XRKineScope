@@ -38,6 +38,7 @@ function pose(body: string): StoredCamera["extrinsic"] {
     10,
     "2020-01-01T00:00:00.000Z",
     body,
+    { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [1, 2, 3] },
   );
 }
 
