@@ -4,7 +4,7 @@ import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { phoneReconnectMs } from "./link";
 import { parseCommand, parseLook, type PictureLook } from "./control";
-import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
+import { parseCloud, parseExtrinsic, type Extrinsic, type Marker } from "./anchors";
 import { formatMotion, motionSample } from "./motion";
 import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
 import { paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
@@ -49,7 +49,6 @@ function PhoneApp() {
   const stillRef = useRef<HTMLCanvasElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const frameWatch = useRef<number | null>(null);
-  const paintTimer = useRef<number | null>(null);
   const linkRef = useRef<WebSocket | null>(null);
   const [cameraName, setCameraName] = useState(readStoredCamera);
   const [committed, setCommitted] = useState(readStoredCamera);
@@ -83,7 +82,6 @@ function PhoneApp() {
   const markersRef = useRef<readonly Marker[]>([]);
   const samplesRef = useRef<readonly SceneSample[]>([]);
   const extrinsicRef = useRef<Extrinsic | null>(null);
-  const paintedClip = useRef(false);
   const [motion, setMotion] = useState<string | null>(null);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
@@ -520,16 +518,9 @@ function PhoneApp() {
     const stamps: FrameStamp[] = [];
     const takeId = crypto.randomUUID();
     const startedDate = Date.now();
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    const paintLive = ctx !== null && typeof canvas.captureStream === "function";
     let recorder: MediaRecorder;
     try {
-      const recorded = paintLive ? canvas.captureStream(Math.max(1, Math.round(frameRate ?? 30))) : new MediaStream([track]);
-      if (paintLive && ctx) paintCamera(ctx, video);
-      recorder = openRecorder(recorded, preferredMime(), recordBits(width, height, frameRate ?? 30));
+      recorder = openRecorder(new MediaStream([track]), preferredMime(), recordBits(width, height, frameRate ?? 30));
     } catch (caught) {
       tell({ status: errorText(caught) });
       return;
@@ -546,67 +537,25 @@ function PhoneApp() {
       void postClip(blob, { takeId, startedDate, width, height, frameRate, frames: stamps });
     };
     recorderRef.current = recorder;
-    paintedClip.current = paintLive;
     try {
       recorder.start();
     } catch (caught) {
       recorderRef.current = null;
-      paintedClip.current = false;
       tell({ status: errorText(caught) });
       return;
     }
-    watchFrames(video, stamps, paintLive ? ctx : null);
+    watchFrames(video, stamps);
     tell({ recording: true, date: startedDate, takeId });
   }
 
-  function watchFrames(video: HTMLVideoElement, stamps: FrameStamp[], ctx: CanvasRenderingContext2D | null) {
-    if (typeof video.requestVideoFrameCallback !== "function") {
-      if (!ctx) return;
-      if (paintTimer.current !== null) window.clearInterval(paintTimer.current);
-      paintTimer.current = window.setInterval(() => {
-        if (recorderRef.current === null || recorderRef.current.state === "inactive") {
-          if (paintTimer.current !== null) window.clearInterval(paintTimer.current);
-          paintTimer.current = null;
-          return;
-        }
-        paintCamera(ctx, video);
-      }, 50);
-      return;
-    }
+  function watchFrames(video: HTMLVideoElement, stamps: FrameStamp[]) {
+    if (typeof video.requestVideoFrameCallback !== "function") return;
     const onFrame: VideoFrameRequestCallback = (_now, metadata) => {
       if (recorderRef.current === null || recorderRef.current.state === "inactive") return;
       stamps.push({ mediaTime: metadata.mediaTime, date: Date.now() });
-      if (ctx) paintCamera(ctx, video);
       frameWatch.current = video.requestVideoFrameCallback(onFrame);
     };
     frameWatch.current = video.requestVideoFrameCallback(onFrame);
-  }
-
-  function paintCamera(ctx: CanvasRenderingContext2D, video: HTMLVideoElement) {
-    const width = video.videoWidth;
-    const height = video.videoHeight;
-    if (width === 0 || height === 0) return;
-    ctx.drawImage(video, 0, 0, width, height);
-    const frame = ctx.getImageData(0, 0, width, height);
-    const look = savedLook();
-    applyContrast(frame.data, look.contrast);
-    ctx.putImageData(frame, 0, 0);
-    paintOverlay(
-      ctx,
-      width,
-      height,
-      projectOverlay(
-        width,
-        height,
-        cacheRef.current,
-        extrinsicRef.current,
-        markersRef.current,
-        samplesRef.current,
-        look,
-        projectDistorted,
-      ),
-      look.opacity,
-    );
   }
 
   function stopFrameWatch() {
@@ -616,10 +565,6 @@ function PhoneApp() {
       video.cancelVideoFrameCallback(handle);
     }
     frameWatch.current = null;
-    if (paintTimer.current !== null) {
-      window.clearInterval(paintTimer.current);
-      paintTimer.current = null;
-    }
   }
 
   function tell(note: { status?: string; recording?: boolean; date?: number; takeId?: string }) {
@@ -647,11 +592,10 @@ function PhoneApp() {
         return;
       }
       const look = savedLook();
-      const overlay = !paintedClip.current && look.debug && look.opacity > 0 ? await debugPng(videoRef.current, look.opacity) : null;
       const noted = await fetch("/api/takes", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, overlay, painted: paintedClip.current }),
+        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look }),
       });
       const body = noted.ok ? await readJson(noted) : null;
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
@@ -1127,40 +1071,6 @@ function captureUrl(kind: "photos" | "clips", camera: string): string {
 }
 
 const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
-
-function strokePx(video: HTMLVideoElement, width: number, height: number): number {
-  const rect = video.getBoundingClientRect();
-  const shown = Math.min(rect.width / width, rect.height / height);
-  return 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
-}
-
-function debugPng(video: HTMLVideoElement | null, opacity: number): Promise<string | null> {
-  if (!video || opacity <= 0) return Promise.resolve(null);
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  if (width === 0 || height === 0) return Promise.resolve(null);
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  paintDebug(canvas, opacity, strokePx(video, width, height));
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        resolve(null);
-        return;
-      }
-      void blob.arrayBuffer().then((bytes) => resolve(base64(new Uint8Array(bytes))));
-    }, "image/png");
-  });
-}
-
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(text);
-}
 
 function paintDebug(canvas: HTMLCanvasElement, opacity: number, px = pixelScale(canvas)) {
   const ctx = canvas.getContext("2d");

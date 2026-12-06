@@ -19,6 +19,9 @@ test("saved photo and clip keep contrast and the marker overlay", async ({ page,
   await page.goto("/");
   const picture = page.getByLabel("Phone picture");
   await expect(picture).toBeVisible();
+  await page.getByRole("switch", { name: "Origin" }).uncheck();
+  await page.getByRole("switch", { name: "Rigid bodies" }).uncheck();
+  await page.getByRole("switch", { name: "Marker positions" }).uncheck();
   await page.getByRole("slider", { name: /Background contrast/ }).fill("0");
   await expect.poll(() => picture.evaluate(graySpread)).toBeLessThan(8);
   await publishOverlay(page);
@@ -47,6 +50,9 @@ test("saved photo and clip keep contrast and the marker overlay", async ({ page,
   const frame = rgbFrame(readFileSync(clipPath), clipPath.endsWith(".mp4") ? "mp4" : "webm");
   expect(grayFraction(frame)).toBeGreaterThan(0.85);
   expect(chromaCount(frame)).toBeGreaterThan(20);
+  const noted = JSON.parse(readFileSync(clipPath.replace(/\.(mp4|webm|mov|ogv)$/, ".json"), "utf8")) as { frameRate?: number };
+  const cameraRate = typeof noted.frameRate === "number" ? noted.frameRate : 0;
+  expect(mediaRate(clipPath)).toBeGreaterThan(cameraRate * 0.7);
   await phone.close();
 });
 
@@ -97,6 +103,9 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
   expect(grayFraction(frame)).toBeGreaterThan(0.85);
   expect(debugRedCount(frame)).toBeGreaterThan(20);
 
+  await page.getByRole("switch", { name: "Origin" }).uncheck();
+  await page.getByRole("switch", { name: "Rigid bodies" }).uncheck();
+  await page.getByRole("switch", { name: "Marker positions" }).uncheck();
   await page.getByRole("switch", { name: "Stream" }).uncheck();
   await expect.poll(() => picture.evaluate(redInk)).toBe(0);
   const quietBefore = captureNames("clip-");
@@ -334,6 +343,19 @@ function debugRedCount(frame: Buffer): number {
     if (red > 180 && red > green + 40 && red > blue + 40) reds += 1;
   }
   return reds;
+}
+
+function mediaRate(file: string): number {
+  const text = execFileSync(
+    "ffprobe",
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0", file],
+    { encoding: "utf8" },
+  ).trim();
+  const [numText, denText] = text.split("/");
+  const num = Number(numText);
+  const den = denText === undefined ? 1 : Number(denText);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) return 0;
+  return num / den;
 }
 
 function rgbFrame(bytes: Buffer, ext: string): Buffer {

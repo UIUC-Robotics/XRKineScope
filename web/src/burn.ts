@@ -101,6 +101,22 @@ function frameRate(rate: string): number | null {
   return num / den;
 }
 
+export async function bakeFrames(
+  input: string,
+  output: string,
+  paint: (frame: Uint8Array, index: number, fps: number, width: number, height: number) => void,
+): Promise<boolean> {
+  const info = await probeVideo(input);
+  if (!info) return false;
+  const frameBytes = info.width * info.height * 3;
+  if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) return false;
+  const ok = await transcode(input, output, info, frameBytes, (frame, index) => {
+    paint(frame, index, info.fps, info.width, info.height);
+  });
+  if (!ok) await rm(output, { force: true });
+  return ok;
+}
+
 export async function bakePicture(
   input: string,
   output: string,

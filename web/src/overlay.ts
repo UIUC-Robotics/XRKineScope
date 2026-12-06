@@ -52,6 +52,7 @@ export function dateForMediaTime(stamps: readonly FrameStamp[], mediaTime: numbe
   const first = stamps[0];
   const last = stamps[stamps.length - 1];
   if (!first || !last) return startedDate + mediaTime * 1000;
+  if (!(last.mediaTime > first.mediaTime)) return first.date + (mediaTime - first.mediaTime) * 1000;
   if (stamps.length === 1 || mediaTime <= first.mediaTime) return first.date + (mediaTime - first.mediaTime) * 1000;
   if (mediaTime >= last.mediaTime) return last.date + (mediaTime - last.mediaTime) * 1000;
   let lo = 0;
