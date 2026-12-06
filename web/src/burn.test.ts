@@ -15,9 +15,15 @@ it("paints a dot into a frame", () => {
 const ffmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" });
 
 it.skipIf(ffmpeg.status !== 0)("bakes contrast under debug ink and keeps the frame rate", async () => {
+  for (const ext of ["mp4", "webm"]) {
+    await expect(bakedLook(ext)).resolves.toBe(true);
+  }
+});
+
+async function bakedLook(ext: string): Promise<boolean> {
   const directory = mkdtempSync(join(tmpdir(), "xrk-bake-"));
-  const input = join(directory, "in.mp4");
-  const output = join(directory, "out.mp4");
+  const input = join(directory, `in.${ext}`);
+  const output = join(directory, `out.${ext}`);
   const made = spawnSync(
     "ffmpeg",
     ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x404040:s=32x32:r=20:d=0.2", "-frames:v", "4", input],
@@ -38,11 +44,11 @@ it.skipIf(ffmpeg.status !== 0)("bakes contrast under debug ink and keeps the fra
   expect(baked).toBe(true);
   const probe = spawnSync(
     "ffprobe",
-    ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate,nb_frames", "-of", "json", output],
+    ["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate,nb_read_frames", "-of", "json", output],
     { encoding: "utf8" },
   );
   expect(probe.status).toBe(0);
-  expect(JSON.parse(probe.stdout)).toMatchObject({ streams: [{ avg_frame_rate: "20/1", nb_frames: "4" }] });
+  expect(JSON.parse(probe.stdout)).toMatchObject({ streams: [{ avg_frame_rate: "20/1", nb_read_frames: "4" }] });
   const rgb = await frameRgb(output, 32, 32);
   expect(rgb[0]).toBeGreaterThan(110);
   expect(rgb[0]).toBeLessThan(146);
@@ -50,7 +56,8 @@ it.skipIf(ffmpeg.status !== 0)("bakes contrast under debug ink and keeps the fra
   expect(rgb[red]).toBeGreaterThan(200);
   expect(rgb[red + 1]).toBeLessThan(140);
   expect(rgb[red + 2]).toBeLessThan(140);
-});
+  return true;
+}
 
 it("keeps a clear overlay pixel off the picture", () => {
   const rgb = new Uint8Array([10, 20, 30]);

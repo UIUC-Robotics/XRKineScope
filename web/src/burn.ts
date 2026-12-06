@@ -195,9 +195,9 @@ export function readRgba(file: string, width: number, height: number): Promise<U
 
 function videoCodec(output: string): string[] {
   if (output.endsWith(".webm") || output.endsWith(".ogv")) {
-    return ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "18", "-b:v", "0"];
+    return ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-deadline", "realtime", "-cpu-used", "8", "-crf", "18", "-b:v", "0"];
   }
-  return ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"];
+  return ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "18"];
 }
 
 function transcode(
@@ -295,6 +295,8 @@ function transcode(
       ended = true;
       pump();
     });
+    decode.stderr.on("data", () => undefined);
+    encode.stderr.on("data", () => undefined);
     decode.on("error", fail);
     encode.on("error", fail);
     encode.stdin.on("error", () => fail());

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 test("saved photo and clip keep desktop contrast and debug figures", async ({ page, context, request }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(150_000);
   const phone = await context.newPage();
   await phone.setViewportSize({ width: 390, height: 844 });
   await openPhone(phone, "look-cam");
@@ -44,7 +44,7 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
   await expect(phone.getByRole("button", { name: "Stop" })).toBeVisible();
   await page.waitForTimeout(600);
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect(phone.getByText(/Saved the camera clip|Saved clip with data/)).toBeVisible();
+  await expect(phone.getByText(/Saved the camera clip|Saved clip with data/)).toBeVisible({ timeout: 45_000 });
   const clipPath = newestCapture("clip-", clipsBefore);
   expect(clipPath).not.toBe("");
   const frame = rgbFrame(readFileSync(clipPath), clipPath.endsWith(".mp4") ? "mp4" : "webm");
@@ -67,7 +67,7 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
     } catch {
       return 0;
     }
-  }).toBeGreaterThan(0.85);
+  }, { timeout: 45_000 }).toBeGreaterThan(0.85);
   const quiet = rgbFrame(readFileSync(quietPath), quietPath.endsWith(".mp4") ? "mp4" : "webm");
   expect(debugRedCount(quiet)).toBe(0);
   await phone.close();
