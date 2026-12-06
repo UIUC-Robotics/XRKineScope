@@ -4,6 +4,52 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
+test("saved photo and clip keep contrast and the marker overlay", async ({ page, context, request }) => {
+  test.setTimeout(150_000);
+  const camera = "overlay-cam";
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await openPhone(phone, camera);
+  const size = await frameSize(phone);
+  await seedLens(request, camera, size.width, size.height);
+  await seedPose(request, camera, size.width, size.height);
+  await openPhone(phone, camera);
+  await expect(phone.getByText("No calibration yet.")).toHaveCount(0);
+
+  await page.goto("/");
+  const picture = page.getByLabel("Phone picture");
+  await expect(picture).toBeVisible();
+  await page.getByRole("slider", { name: /Background contrast/ }).fill("0");
+  await expect.poll(() => picture.evaluate(graySpread)).toBeLessThan(8);
+  await publishOverlay(page);
+  await expect.poll(() => picture.evaluate(chromaInk)).toBeGreaterThan(20);
+
+  const photosBefore = captureNames("photo-", camera);
+  await page.getByRole("button", { name: "Take image" }).click();
+  await expect(phone.getByText("Saved.")).toBeVisible();
+  let photoPath = "";
+  await expect.poll(() => {
+    photoPath = newestCapture("photo-", photosBefore, camera);
+    return photoPath;
+  }).not.toBe("");
+  const photo = rgbFrame(readFileSync(photoPath), "jpg");
+  expect(grayFraction(photo)).toBeGreaterThan(0.85);
+  expect(chromaCount(photo)).toBeGreaterThan(20);
+
+  const clipsBefore = captureNames("clip-", camera);
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(phone.getByRole("button", { name: "Stop" })).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(phone.getByText(/Saved the camera clip|Saved clip with data/)).toBeVisible({ timeout: 45_000 });
+  const clipPath = newestCapture("clip-", clipsBefore, camera);
+  expect(clipPath).not.toBe("");
+  const frame = rgbFrame(readFileSync(clipPath), clipPath.endsWith(".mp4") ? "mp4" : "webm");
+  expect(grayFraction(frame)).toBeGreaterThan(0.85);
+  expect(chromaCount(frame)).toBeGreaterThan(20);
+  await phone.close();
+});
+
 test("saved photo and clip keep desktop contrast and debug figures", async ({ page, context, request }) => {
   test.setTimeout(150_000);
   const phone = await context.newPage();
@@ -28,7 +74,7 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
     photoPath = newestCapture("photo-", photosBefore);
     return photoPath;
   }).not.toBe("");
-  const photoSpread = rgbSpread(readFileSync(photoPath), "jpg");
+  const photoSpread = rgbSpread(rgbFrame(readFileSync(photoPath), "jpg"));
   expect(photoSpread).toBeLessThan(12);
 
   const spot = { x: 80, y: 200 };
@@ -73,8 +119,8 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
   await phone.close();
 });
 
-function captureDir(): string {
-  return join(process.cwd(), "test-results", "xrk-data", "captures", "look-cam");
+function captureDir(camera = "look-cam"): string {
+  return join(process.cwd(), "test-results", "xrk-data", "captures", camera);
 }
 
 function isCapture(name: string, prefix: string): boolean {
@@ -82,20 +128,20 @@ function isCapture(name: string, prefix: string): boolean {
   return prefix === "photo-" ? name.endsWith(".jpg") : /\.(mp4|webm|mov|ogv)$/.test(name);
 }
 
-function captureNames(prefix: string): Set<string> {
+function captureNames(prefix: string, camera = "look-cam"): Set<string> {
   try {
-    return new Set(readdirSync(captureDir()).filter((name) => isCapture(name, prefix)));
+    return new Set(readdirSync(captureDir(camera)).filter((name) => isCapture(name, prefix)));
   } catch {
     return new Set();
   }
 }
 
-function newestCapture(prefix: string, before: Set<string>): string {
+function newestCapture(prefix: string, before: Set<string>, camera = "look-cam"): string {
   let found = "";
   try {
-    for (const name of readdirSync(captureDir())) {
+    for (const name of readdirSync(captureDir(camera))) {
       if (!isCapture(name, prefix) || before.has(name)) continue;
-      found = join(captureDir(), name);
+      found = join(captureDir(camera), name);
     }
   } catch {
     return "";
@@ -116,6 +162,59 @@ async function frameSize(page: Page): Promise<{ width: number; height: number }>
   const match = /(\d+)×(\d+)/.exec(text);
   if (!match) throw new Error("No camera size.");
   return { width: Number(match[1]), height: Number(match[2]) };
+}
+
+async function publishOverlay(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        const markers = new WebSocket(`${protocol}//${location.host}/markers`);
+        const ingest = new WebSocket(`${protocol}//${location.host}/v1/ingest`);
+        const timer = window.setTimeout(() => reject(new Error("overlay socket")), 5000);
+        let open = 0;
+        const note = () => {
+          open += 1;
+          if (open < 2) return;
+          window.clearTimeout(timer);
+          resolve();
+        };
+        markers.onopen = () => {
+          markers.send(JSON.stringify({ role: "desktop" }));
+          markers.send(JSON.stringify({ kind: "markers", points: [{ id: "tip", position_m: [0, 0, 1] }] }));
+          note();
+        };
+        ingest.onopen = () => {
+          ingest.send(
+            JSON.stringify({
+              version: 1,
+              source: "lab",
+              stream: "pose/tip",
+              kind: "pose",
+              frame: "camera",
+              data: { position_m: [0, 0, 1], quaternion_xyzw: [0, 0, 0, 1] },
+            }),
+          );
+          note();
+        };
+        markers.onerror = () => reject(new Error("marker socket"));
+        ingest.onerror = () => reject(new Error("ingest socket"));
+      }),
+  );
+}
+
+async function seedPose(request: APIRequestContext, camera: string, width: number, height: number): Promise<void> {
+  const saved = await request.put(`/api/extrinsic?camera=${camera}`, {
+    data: {
+      rotation: [0, 0, 0, 1],
+      translation_m: [0, 0, 0],
+      rms: 0.1,
+      width,
+      height,
+      savedAt: "2020-01-01T00:00:00.000Z",
+    },
+  });
+  expect(saved.ok()).toBeTruthy();
 }
 
 async function seedLens(request: APIRequestContext, camera: string, width: number, height: number): Promise<void> {
@@ -171,8 +270,38 @@ function graySpread(node: Element): number {
   return max - min;
 }
 
-function rgbSpread(bytes: Buffer, ext: string): number {
-  const frame = rgbFrame(bytes, ext);
+function chromaInk(node: Element): number {
+  const canvas = node as HTMLCanvasElement;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || canvas.width < 2) return 0;
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  let ink = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    const red = data[index]!;
+    const green = data[index + 1]!;
+    const blue = data[index + 2]!;
+    const luma = (red + green + blue) / 3;
+    const chroma = Math.abs(red - luma) + Math.abs(green - luma) + Math.abs(blue - luma);
+    if (chroma > 40) ink += 1;
+  }
+  return ink;
+}
+
+function chromaCount(frame: Buffer): number {
+  let ink = 0;
+  for (let index = 0; index < frame.length; index += 3) {
+    if (chromaOf(frame[index]!, frame[index + 1]!, frame[index + 2]!)) ink += 1;
+  }
+  return ink;
+}
+
+function chromaOf(red: number, green: number, blue: number): boolean {
+  const luma = (red + green + blue) / 3;
+  const chroma = Math.abs(red - luma) + Math.abs(green - luma) + Math.abs(blue - luma);
+  return chroma > 40;
+}
+
+function rgbSpread(frame: Buffer): number {
   let min = 255;
   let max = 0;
   for (let index = 0; index < frame.length; index += 3) {
