@@ -1,6 +1,6 @@
 # XRKineScope
 
-XRKineScope (XR Kinematic Scope) assist motion capture system puts measured motion on a phone picture. You point a phone at an experiment in an OptiTrack volume. The desktop page draws axis icons, marker rings, and rod fins on that picture, using the saved lens and the camera pose. The phone keeps its own camera and saves the still or the clip there.
+XRKineScope (XR Kinematic Scope) overlays motion-capture data on live phone video. Point a phone at an experiment in an OptiTrack volume to see measured axes, markers, and rod orientation on the desktop. The phone captures stills and clips, and the server saves them under the camera ID.
 
 The two pictures are screenshots of the running pages. The camera picture is a saved clip.
 
@@ -49,10 +49,10 @@ Each start/stop reply includes `serverDate`. Poll `/api/recording` until `record
 
 ## Open the pages
 
-You need Node.js and `openssl`. Drawing marker samples onto a clip also needs `ffmpeg`. From the repository root:
+CI uses Node.js 22. Phone HTTPS requires `openssl`, live NatNet and VRPN input requires Python 3, and drawing marker samples onto a saved clip requires `ffmpeg`. From the repository root:
 
 ```
-npm install
+npm ci
 npm run dev
 ```
 
