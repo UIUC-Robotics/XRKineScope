@@ -92,4 +92,5 @@ The browser test uses a fake camera. It does not need a phone, Motive, or a chec
 | [VR arena](https://github.com/skim0119/XRKineScope/wiki/VR-arena) | Headset session, rigid-body origin, overlay controls |
 | [Space sync](https://github.com/skim0119/XRKineScope/wiki/Space-sync) | Pairing picture clicks with Motive markers on the desktop |
 | [Phone pose](https://github.com/skim0119/XRKineScope/wiki/Phone-pose) | Extrinsics math, body offset, live projection, VRPN |
+| [Motion capture streams](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams) | NatNet vs VRPN, Motive wiring, host discovery, overlay layers |
 | [Ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) | Measurement WebSocket schema and Python / C++ / Rust samples |
