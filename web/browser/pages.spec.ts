@@ -251,6 +251,7 @@ test("the phone draws measured data on the camera", async ({ page, context, requ
   await expect.poll(() => layer.evaluate(ink)).toBeGreaterThan(5);
   await page.getByRole("switch", { name: "Origin" }).uncheck();
   await page.getByRole("switch", { name: "Rigid body markers" }).uncheck();
+  await page.getByRole("switch", { name: "Orientation axes" }).uncheck();
   await page.getByRole("switch", { name: "Marker positions" }).uncheck();
   await page.getByRole("switch", { name: "Stream" }).uncheck();
   await expect.poll(() => layer.evaluate(ink)).toBe(0);
