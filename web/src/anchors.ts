@@ -256,7 +256,42 @@ type PlacePoint = (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null;
 
 const EMPTY_REFERENCE: ReferenceGrid = { lines: [], tags: [] };
 
-// Motive is Y-up. XY is the negative quadrant. XZ and YZ are the positive quadrants.
+type AxisIndex = 0 | 1 | 2;
+
+type LatticePlane = {
+  readonly uAxis: AxisIndex;
+  readonly vAxis: AxisIndex;
+  readonly uMin: number;
+  readonly uMax: number;
+  readonly vMin: number;
+  readonly vMax: number;
+  readonly skipU: number | null;
+};
+
+function xyNegative(extent: number): LatticePlane {
+  return { uAxis: 0, vAxis: 1, uMin: -extent, uMax: 0, vMin: -extent, vMax: 0, skipU: null };
+}
+
+function xzPositive(extent: number): LatticePlane {
+  return { uAxis: 0, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: null };
+}
+
+function yzPositive(extent: number): LatticePlane {
+  return { uAxis: 1, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: 0 };
+}
+
+function floorRingPoint(radius: number, angle: number): Vec3 {
+  return [radius * Math.cos(angle), 0, radius * Math.sin(angle)];
+}
+
+function axisZ(z: number): Vec3 {
+  return [0, 0, z];
+}
+
+function heightY(y: number): Vec3 {
+  return [0, y, 0];
+}
+
 export function cartesianGrid(
   lens: Lens,
   pose: Rigid,
@@ -268,9 +303,9 @@ export function cartesianGrid(
   const lines: Pixel[][] = [];
   const tags: GridTag[] = [];
   const split = Math.min(stepM, GRID_SPLIT_M);
-  addLattice(lines, lens, pose, place, 0, 1, -extentM, 0, -extentM, 0, stepM, split, null);
-  addLattice(lines, lens, pose, place, 0, 2, 0, extentM, 0, extentM, stepM, split, null);
-  addLattice(lines, lens, pose, place, 1, 2, 0, extentM, 0, extentM, stepM, split, 0);
+  addLattice(lines, lens, pose, place, xyNegative(extentM), stepM, split);
+  addLattice(lines, lens, pose, place, xzPositive(extentM), stepM, split);
+  addLattice(lines, lens, pose, place, yzPositive(extentM), stepM, split);
   for (const mark of meterMarks(extentM, stepM)) {
     const label = Math.round(mark / stepM);
     addMeterTick(lines, tags, lens, pose, place, [-mark, 0, 0], [DIAG, -DIAG, 0], label);
@@ -282,7 +317,6 @@ export function cartesianGrid(
   return { lines, tags };
 }
 
-// Rings sit on the XZ floor. Z is the full Motive axis. Y is the cylinder height.
 export function cylinderGrid(
   lens: Lens,
   pose: Rigid,
@@ -296,13 +330,13 @@ export function cylinderGrid(
   const split = Math.min(stepM, GRID_SPLIT_M);
   for (const mark of meterMarks(extentM, stepM)) {
     const label = Math.round(mark / stepM);
-    addCircle(lines, lens, pose, place, mark, split);
+    addFloorRing(lines, lens, pose, place, mark, split);
     addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [1, 0, 0], label);
     addMeterTick(lines, tags, lens, pose, place, [0, 0, -mark], [1, 0, 0], label);
     addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, 0, 1], label);
   }
-  pushRun(lines, lens, pose, place, (z) => [0, 0, z], -extentM, extentM, split);
-  pushRun(lines, lens, pose, place, (y) => [0, y, 0], 0, extentM, split);
+  pushRun(lines, lens, pose, place, axisZ, -extentM, extentM, split);
+  pushRun(lines, lens, pose, place, heightY, 0, extentM, split);
   return { lines, tags };
 }
 
@@ -329,32 +363,33 @@ function addLattice(
   lens: Lens,
   pose: Rigid,
   place: PlacePoint,
-  uAxis: 0 | 1 | 2,
-  vAxis: 0 | 1 | 2,
-  uMin: number,
-  uMax: number,
-  vMin: number,
-  vMax: number,
+  plane: LatticePlane,
   step: number,
   split: number,
-  skipU: number | null,
 ): void {
-  for (const u of meterStops(uMin, uMax, step)) {
-    if (skipU !== null && Math.abs(u - skipU) <= step * 1e-6) continue;
-    pushRun(lines, lens, pose, place, (v) => planePoint(uAxis, vAxis, u, v), vMin, vMax, split);
+  for (const u of meterStops(plane.uMin, plane.uMax, step)) {
+    if (plane.skipU !== null && Math.abs(u - plane.skipU) <= step * 1e-6) continue;
+    pushRun(lines, lens, pose, place, (v) => planePoint(plane.uAxis, plane.vAxis, u, v), plane.vMin, plane.vMax, split);
   }
-  for (const v of meterStops(vMin, vMax, step)) {
-    pushRun(lines, lens, pose, place, (u) => planePoint(uAxis, vAxis, u, v), uMin, uMax, split);
+  for (const v of meterStops(plane.vMin, plane.vMax, step)) {
+    pushRun(lines, lens, pose, place, (u) => planePoint(plane.uAxis, plane.vAxis, u, v), plane.uMin, plane.uMax, split);
   }
 }
 
-function addCircle(lines: Pixel[][], lens: Lens, pose: Rigid, place: PlacePoint, radius: number, chord: number): void {
+function addFloorRing(
+  lines: Pixel[][],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  radius: number,
+  chord: number,
+): void {
   const count = Math.max(16, Math.ceil((2 * Math.PI * radius) / chord));
   for (let index = 0; index < count; index += 1) {
     const a0 = (2 * Math.PI * index) / count;
     const a1 = (2 * Math.PI * (index + 1)) / count;
-    const start = place(lens, pose, [radius * Math.cos(a0), 0, radius * Math.sin(a0)]);
-    const end = place(lens, pose, [radius * Math.cos(a1), 0, radius * Math.sin(a1)]);
+    const start = place(lens, pose, floorRingPoint(radius, a0));
+    const end = place(lens, pose, floorRingPoint(radius, a1));
     if (start && end) lines.push([start, end]);
   }
 }
@@ -396,7 +431,7 @@ function pushRun(
   }
 }
 
-function planePoint(uAxis: 0 | 1 | 2, vAxis: 0 | 1 | 2, u: number, v: number): Vec3 {
+function planePoint(uAxis: AxisIndex, vAxis: AxisIndex, u: number, v: number): Vec3 {
   const point: [number, number, number] = [0, 0, 0];
   point[uAxis] = u;
   point[vAxis] = v;
