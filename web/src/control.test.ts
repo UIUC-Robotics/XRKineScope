@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { textRoute } from "./control";
+import { scrollGlyphs, textRoute } from "./control";
 
 it("forwards a desktop capture command to the phone", () => {
   expect(textRoute(null, JSON.stringify({ role: "desktop" }))).toEqual({ kind: "join", role: "desktop", camera: null });
@@ -26,7 +26,7 @@ it("forwards a desktop capture command to the phone", () => {
     kind: "command",
     command: "photo",
     camera: "phone-a",
-    look: { contrast: 0, opacity: 1, debug: true, stream: false, origin: true, bodies: true, markers: true },
+    look: { contrast: 0, opacity: 1, debug: true, stream: false, origin: true, bodies: true, axes: true, markers: true, axisM: 0.05, markerPx: 4 },
   });
   expect(textRoute(null, JSON.stringify({ command: "photo" }))).toEqual({ kind: "drop" });
   expect(textRoute("phone", JSON.stringify({ command: "record" }))).toEqual({ kind: "drop" });
@@ -45,7 +45,35 @@ it("forwards a phone capture note to the desktop", () => {
   });
   expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true }))).toEqual({
     kind: "look",
-    look: { contrast: 0, opacity: 0.4, debug: false, stream: true, origin: true, bodies: true, markers: true },
+    look: { contrast: 0, opacity: 0.4, debug: false, stream: true, origin: true, bodies: true, axes: true, markers: true, axisM: 0.05, markerPx: 4 },
+  });
+  expect(
+    textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true, axisM: 0.5, markerPx: 12 })),
+  ).toEqual({
+    kind: "look",
+    look: { contrast: 0, opacity: 0.4, debug: false, stream: true, origin: true, bodies: true, axes: true, markers: true, axisM: 0.5, markerPx: 12 },
+  });
+  expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true, axisM: 9 }))).toEqual({
+    kind: "drop",
+  });
+  const grown = scrollGlyphs(0.3, 4, 0, -100, false);
+  expect(grown.markerPx).toBe(4);
+  expect(grown.axisM).toBeCloseTo(0.3 * Math.exp(0.15));
+  const markers = scrollGlyphs(0.3, 4, -100, 0, true);
+  expect(markers.axisM).toBe(0.3);
+  expect(markers.markerPx).toBeCloseTo(4 * Math.exp(0.15));
+  expect(scrollGlyphs(0.3, 4, 0, -100, true).axisM).toBe(0.3);
+  expect(scrollGlyphs(2, 4, 0, -10000, false).axisM).toBe(2);
+  expect(scrollGlyphs(0.3, 4, 0, 1, false, 1).axisM).toBeCloseTo(0.3 * Math.exp(-0.024));
+  expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true, bodies: false }))).toEqual({
+    kind: "look",
+    look: { contrast: 0, opacity: 0.4, debug: false, stream: true, origin: true, bodies: false, axes: false, markers: true, axisM: 0.05, markerPx: 4 },
+  });
+  expect(
+    textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true, bodies: true, axes: false })),
+  ).toEqual({
+    kind: "look",
+    look: { contrast: 0, opacity: 0.4, debug: false, stream: true, origin: true, bodies: true, axes: false, markers: true, axisM: 0.05, markerPx: 4 },
   });
   expect(textRoute("desktop", JSON.stringify({ opacity: 0.4 }))).toEqual({ kind: "drop" });
   expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false }))).toEqual({ kind: "drop" });

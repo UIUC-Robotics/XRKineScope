@@ -20,7 +20,7 @@ test("saved photo and clip keep contrast and the marker overlay", async ({ page,
   const picture = page.getByLabel("Phone picture");
   await expect(picture).toBeVisible();
   await page.getByRole("switch", { name: "Origin" }).uncheck();
-  await page.getByRole("switch", { name: "Rigid bodies" }).uncheck();
+  await page.getByRole("switch", { name: "Rigid body markers" }).uncheck();
   await page.getByRole("switch", { name: "Marker positions" }).uncheck();
   await page.getByRole("slider", { name: /Background contrast/ }).fill("0");
   await expect.poll(() => picture.evaluate(graySpread)).toBeLessThan(8);
@@ -104,7 +104,7 @@ test("saved photo and clip keep desktop contrast and debug figures", async ({ pa
   expect(debugRedCount(frame)).toBeGreaterThan(20);
 
   await page.getByRole("switch", { name: "Origin" }).uncheck();
-  await page.getByRole("switch", { name: "Rigid bodies" }).uncheck();
+  await page.getByRole("switch", { name: "Rigid body markers" }).uncheck();
   await page.getByRole("switch", { name: "Marker positions" }).uncheck();
   await page.getByRole("switch", { name: "Stream" }).uncheck();
   await expect.poll(() => picture.evaluate(redInk)).toBe(0);

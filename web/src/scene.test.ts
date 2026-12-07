@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Lens, Rigid } from "./anchors";
-import { debugFigures, parseSample, parseSceneMessage, projectSent, rememberSample, sceneMessage } from "./scene";
+import { debugFigures, parseSample, parseSceneMessage, poseForBody, projectSent, rememberSample, sceneMessage } from "./scene";
 
 function round(pixel: { u: number; v: number } | undefined) {
   return pixel ? { u: Math.round(pixel.u), v: Math.round(pixel.v) } : pixel;
@@ -18,6 +18,30 @@ const wand = {
   frame: "mocap_world",
   data: { position_m: [0, 0, 1], quaternion_xyzw: [0, 0, 0, 1] },
 };
+
+it("reads a body pose from a stream with position and orientation", () => {
+  const bare = parseSample({
+    source: "motive",
+    stream: "arm_cam1",
+    kind: "pose",
+    frame: "mocap_world",
+    data: { position_m: [0.2, 0.4, 1], quaternion_xyzw: [0, 0, Math.SQRT1_2, Math.SQRT1_2] },
+  });
+  const prefixed = parseSample({
+    ...wand,
+    stream: "vrpn/arm_cam1",
+    data: { position_m: [9, 9, 9], quaternion_xyzw: [0, 0, 0, 1] },
+  });
+  expect(bare).not.toBeNull();
+  expect(prefixed).not.toBeNull();
+  if (!bare || !prefixed) return;
+  const fromStream = poseForBody([bare], "arm_cam1");
+  expect(fromStream?.translation).toEqual([0.2, 0.4, 1]);
+  expect(fromStream?.rotation.z).toBeCloseTo(Math.SQRT1_2);
+  expect(fromStream?.rotation.w).toBeCloseTo(Math.SQRT1_2);
+  expect(poseForBody([bare, prefixed], "arm_cam1")?.translation).toEqual([9, 9, 9]);
+  expect(poseForBody([bare], "other")).toBeNull();
+});
 
 it("keeps the latest sample per stream and drops a bad one", () => {
   const samples = new Map();
@@ -48,8 +72,8 @@ it("projects a world pose with the camera, and a camera-frame point without it",
   const drawn = projectSent(lens, identity, [parseSample(wand)!, parseSample(turned)!, parseSample(cloud)!], layers);
   const xTips = drawn.triads.map((triad) => [triad.name, round(triad.origin), round(triad.arrows.find((arrow) => arrow.name === "x")?.tip)]);
   expect(xTips).toEqual([
-    ["Wand", { u: 320, v: 240 }, { u: 512, v: 240 }],
-    ["Tool", { u: 320, v: 240 }, { u: 320, v: 432 }],
+    ["Wand", { u: 320, v: 240 }, { u: 352, v: 240 }],
+    ["Tool", { u: 320, v: 240 }, { u: 320, v: 272 }],
   ]);
   expect(projectSent(lens, shifted, [parseSample(cloud)!], layers).dots.map(round)).toEqual([{ u: 320, v: 240 }]);
 });
@@ -79,10 +103,13 @@ it("hides rigid bodies and sent data on their own switches, and draws a rod cent
   expect(across?.ribbon.map(round)).toEqual([
     { u: 320, v: 240 },
     { u: 448, v: 240 },
-    { u: 499, v: 240 },
-    { u: 371, v: 240 },
+    { u: 457, v: 240 },
+    { u: 329, v: 240 },
   ]);
   expect(sent.fins.map((fin) => fin.name)).toEqual(["x", "y", "z"]);
+  const longer = projectSent(lens, identity, samples, { bodies: true, external: true }, undefined, 0.6);
+  expect(round(longer.fins.find((fin) => fin.name === "x")?.ribbon[3])).toEqual({ u: 422, v: 240 });
+  expect(round(longer.triads[0]?.arrows.find((arrow) => arrow.name === "x")?.tip)).toEqual({ u: 704, v: 240 });
 });
 
 it("puts debug points, two turned bodies, and a rod in front of the camera", () => {

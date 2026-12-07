@@ -3,11 +3,11 @@ import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { phoneReconnectMs } from "./link";
-import { parseCommand, parseLook, type PictureLook } from "./control";
-import { parseCloud, parseExtrinsic, type Extrinsic, type Marker } from "./anchors";
+import { AXIS_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
+import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
 import { formatMotion, motionSample } from "./motion";
 import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
-import { paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
+import { overlayPixelScale, paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
 import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
@@ -46,6 +46,7 @@ function reduceApp(session: Session, event: AppEvent): Session {
 
 function PhoneApp() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const stillRef = useRef<HTMLCanvasElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const frameWatch = useRef<number | null>(null);
@@ -70,6 +71,8 @@ function PhoneApp() {
   const [glance, setGlance] = useState<Glance>("off");
   const [figureOpacity, setFigureOpacity] = useState(1);
   const [streamOn, setStreamOn] = useState(true);
+  const [axisM, setAxisM] = useState(AXIS_M);
+  const [markerPx, setMarkerPx] = useState(MARKER_PX);
   const lookRef = useRef<PictureLook>({
     contrast: 1,
     opacity: 1,
@@ -77,13 +80,17 @@ function PhoneApp() {
     stream: true,
     origin: true,
     bodies: true,
+    axes: true,
     markers: true,
+    axisM: AXIS_M,
+    markerPx: MARKER_PX,
   });
   const markersRef = useRef<readonly Marker[]>([]);
   const samplesRef = useRef<readonly SceneSample[]>([]);
   const extrinsicRef = useRef<Extrinsic | null>(null);
   const [motion, setMotion] = useState<string | null>(null);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
+  const dataRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
     glance: "off" as Glance,
     listening: false,
@@ -142,7 +149,7 @@ function PhoneApp() {
       if (handle !== null && video && typeof video.cancelVideoFrameCallback === "function") {
         video.cancelVideoFrameCallback(handle);
       }
-      stopTracks(video);
+      stopTracks(video, streamRef);
     };
   }, []);
 
@@ -208,6 +215,8 @@ function PhoneApp() {
     let named = false;
     let socket: WebSocket | null = null;
     let retry = 0;
+    let restoreTimer = 0;
+    let mutedTrack: MediaStreamTrack | null = null;
 
     const connect = () => {
       named = false;
@@ -244,6 +253,10 @@ function PhoneApp() {
           markersRef.current = cloud;
           return;
         }
+        if (isRecord(value) && value.kind === "extrinsic" && value.camera === cameraRef.current) {
+          extrinsicRef.current = parseExtrinsic(value.extrinsic);
+          return;
+        }
         const scene = parseSceneMessage(value);
         if (scene) samplesRef.current = scene;
       };
@@ -253,7 +266,8 @@ function PhoneApp() {
         if (delay === null) {
           alive = false;
           window.clearTimeout(retry);
-          stopTracks(videoRef.current);
+          window.clearTimeout(restoreTimer);
+          stopTracks(videoRef.current, streamRef);
           setPlaying(false);
           return;
         }
@@ -287,27 +301,78 @@ function PhoneApp() {
         });
     }, PREVIEW_IDLE_MS);
 
+    const rebuild = (stream: MediaStream) => {
+      // shortcut: after the phone sleeps, iOS keeps the frames and paints the camera layer small. Detach and restore the same stream so the layer is built again.
+      if (!alive || streamRef.current === null) return;
+      const video = videoRef.current;
+      if (!video) return;
+      streamRef.current = stream;
+      video.srcObject = null;
+      window.clearTimeout(restoreTimer);
+      restoreTimer = window.setTimeout(() => {
+        if (!alive || streamRef.current !== stream) return;
+        const current = videoRef.current;
+        if (!current) return;
+        current.srcObject = stream;
+        void current.play().catch(() => undefined);
+      }, 100);
+    };
+    const onUnmute = () => {
+      mutedTrack?.removeEventListener("unmute", onUnmute);
+      mutedTrack = null;
+      const stream = videoRef.current?.srcObject;
+      if (!(stream instanceof MediaStream)) return;
+      rebuild(stream);
+    };
+    const dropUnmute = () => {
+      mutedTrack?.removeEventListener("unmute", onUnmute);
+      mutedTrack = null;
+    };
+    const restoreVisible = () => {
+      const video = videoRef.current;
+      const stream = video?.srcObject;
+      if (!(stream instanceof MediaStream)) return;
+      const live = stream.getVideoTracks().find((track) => track.readyState === "live");
+      if (!live) return;
+      dropUnmute();
+      if (live.muted) {
+        mutedTrack = live;
+        live.addEventListener("unmute", onUnmute);
+        return;
+      }
+      rebuild(stream);
+    };
     const release = () => {
       alive = false;
       window.clearTimeout(retry);
+      window.clearTimeout(restoreTimer);
+      dropUnmute();
       const recorder = recorderRef.current;
       if (recorder?.state === "recording") recorder.stop();
-      stopTracks(videoRef.current);
+      stopTracks(videoRef.current, streamRef);
       socket?.close();
       setPlaying(false);
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) release();
+      else restoreVisible();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") restoreVisible();
     };
     window.addEventListener("pagehide", release);
     window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       window.removeEventListener("pagehide", release);
       window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibility);
+      dropUnmute();
       alive = false;
       window.clearInterval(timer);
       window.clearTimeout(retry);
+      window.clearTimeout(restoreTimer);
       if (linkRef.current === socket) linkRef.current = null;
       socket?.close();
     };
@@ -340,6 +405,33 @@ function PhoneApp() {
   }, [review, session]);
 
   useEffect(() => {
+    if (!playing) return undefined;
+    const video = videoRef.current;
+    const canvas = dataRef.current;
+    if (!video || !canvas) return undefined;
+    let frame = 0;
+    let alive = true;
+    const paint = () => {
+      if (!alive) return;
+      paintMeasured(
+        canvas,
+        video,
+        cacheRef.current,
+        extrinsicRef.current,
+        markersRef.current,
+        samplesRef.current,
+        lookRef.current,
+      );
+      frame = requestAnimationFrame(paint);
+    };
+    frame = requestAnimationFrame(paint);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(frame);
+    };
+  }, [playing]);
+
+  useEffect(() => {
     if (glance !== "items") return undefined;
     const video = videoRef.current;
     const canvas = itemsRef.current;
@@ -354,12 +446,12 @@ function PhoneApp() {
         canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
         return;
       }
-      paintDebug(canvas, figureOpacity);
+      paintDebug(canvas, figureOpacity, axisM, markerPx);
     };
     paint();
     video.addEventListener("resize", paint);
     return () => video.removeEventListener("resize", paint);
-  }, [glance, figureOpacity, streamOn]);
+  }, [glance, figureOpacity, streamOn, axisM, markerPx]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -415,14 +507,14 @@ function PhoneApp() {
         }
         continue;
       }
-      stopTracks(video);
+      stopTracks(video, streamRef);
+      streamRef.current = stream;
       video.srcObject = stream;
       video.muted = true;
       try {
         await video.play();
       } catch (caught) {
-        stopStream(stream);
-        video.srcObject = null;
+        stopTracks(video, streamRef);
         setError(errorText(caught));
         return;
       }
@@ -436,8 +528,7 @@ function PhoneApp() {
         }
         return;
       }
-      stopStream(stream);
-      video.srcObject = null;
+      stopTracks(video, streamRef);
     }
     setError(errorText(lastError ?? "The camera request failed."));
   }
@@ -449,7 +540,7 @@ function PhoneApp() {
       recorder.stop();
     }
     const video = videoRef.current;
-    stopTracks(video);
+    stopTracks(video, streamRef);
     if (video) video.srcObject = null;
     setReview(null);
     setPlaying(false);
@@ -486,7 +577,7 @@ function PhoneApp() {
         samplesRef.current,
         look,
       );
-      const blob = await imageJpeg(straight, 0.92, overlay, look.opacity);
+      const blob = await imageJpeg(straight, 0.92, overlay, look.opacity, look.markerPx, liveGlyphPx());
       if (!blob) {
         tell({ status: "Could not save the image." });
         return;
@@ -610,7 +701,7 @@ function PhoneApp() {
       const noted = await fetch("/api/takes", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look }),
+        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, glyphPx: liveGlyphPx() }),
       });
       const body = noted.ok ? await readJson(noted) : null;
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
@@ -697,6 +788,14 @@ function PhoneApp() {
     lookRef.current = look;
     setFigureOpacity(look.opacity);
     setStreamOn(look.stream);
+    setAxisM(look.axisM);
+    setMarkerPx(look.markerPx);
+  }
+
+  function liveGlyphPx(): number {
+    const canvas = dataRef.current;
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return 1;
+    return overlayPixelScale(canvas, canvas.width, canvas.height);
   }
 
   function savedLook(): PictureLook {
@@ -709,7 +808,10 @@ function PhoneApp() {
       stream: look.stream,
       origin: look.origin,
       bodies: look.bodies,
+      axes: look.axes,
       markers: look.markers,
+      axisM: look.axisM,
+      markerPx: look.markerPx,
     };
   }
 
@@ -836,6 +938,7 @@ function PhoneApp() {
         {motion ? <pre className="motion">{motion}</pre> : null}
       </form>
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
+      {playing ? <canvas ref={dataRef} className="figures" role="img" aria-label="Measured data" /> : null}
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
       {glance === "items" ? (
         <canvas ref={itemsRef} className="figures" role="img" aria-label="Debug figures" />
@@ -955,14 +1058,21 @@ function videoImage(video: HTMLVideoElement): ImageData | null {
   return ctx.getImageData(0, 0, width, height);
 }
 
-function imageJpeg(image: ImageData, quality: number, overlay: OverlayDraw, opacity: number): Promise<Blob | null> {
+function imageJpeg(
+  image: ImageData,
+  quality: number,
+  overlay: OverlayDraw,
+  opacity: number,
+  markerPx: number,
+  pixelScale: number,
+): Promise<Blob | null> {
   const canvas = document.createElement("canvas");
   canvas.width = image.width;
   canvas.height = image.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return Promise.resolve(null);
   ctx.putImageData(image, 0, 0);
-  paintOverlay(ctx, image.width, image.height, overlay, opacity);
+  paintOverlay(ctx, image.width, image.height, overlay, opacity, markerPx, pixelScale);
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
   });
@@ -1055,9 +1165,12 @@ function preferredMime(): string | null {
   return null;
 }
 
-function stopTracks(video: HTMLVideoElement | null) {
+function stopTracks(video: HTMLVideoElement | null, held?: { current: MediaStream | null } | null) {
+  const extra = held?.current ?? null;
+  if (held) held.current = null;
   const current = video?.srcObject;
   if (current instanceof MediaStream) stopStream(current);
+  if (extra && extra !== current) stopStream(extra);
 }
 
 function stopStream(stream: MediaStream) {
@@ -1098,22 +1211,45 @@ function captureUrl(kind: "photos" | "clips", camera: string): string {
   return `/api/${kind}?camera=${encodeURIComponent(camera)}`;
 }
 
+function paintMeasured(
+  canvas: HTMLCanvasElement,
+  video: HTMLVideoElement,
+  cache: CalibrationCache | null,
+  extrinsic: Extrinsic | null,
+  markers: readonly Marker[],
+  samples: readonly SceneSample[],
+  look: PictureLook,
+) {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || width === 0 || height === 0) return;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  ctx.clearRect(0, 0, width, height);
+  const overlay = projectOverlay(
+    width,
+    height,
+    cache,
+    extrinsic,
+    markers,
+    samples,
+    { debug: false, stream: look.stream, origin: look.origin, bodies: look.bodies, axes: look.axes, markers: look.markers, axisM: look.axisM },
+    projectDistorted,
+  );
+  paintOverlay(ctx, width, height, overlay, look.opacity, look.markerPx);
+}
+
 const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 
-function paintDebug(canvas: HTMLCanvasElement, opacity: number, px = pixelScale(canvas)) {
+function paintDebug(canvas: HTMLCanvasElement, opacity: number, axisM: number, markerPx: number, px = overlayPixelScale(canvas, canvas.width, canvas.height)) {
   const ctx = canvas.getContext("2d");
   if (!ctx || canvas.width === 0 || canvas.height === 0) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  drawDebug(ctx, opacity, px);
+  drawDebug(ctx, opacity, px, axisM, markerPx);
 }
 
-function pixelScale(canvas: HTMLCanvasElement): number {
-  const rect = canvas.getBoundingClientRect();
-  const shown = Math.min(rect.width / canvas.width, rect.height / canvas.height);
-  return 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
-}
-
-function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
+function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, axisM: number, markerPx: number) {
   const canvas = ctx.canvas;
   const focal = Math.max(canvas.width, canvas.height);
   const sent = projectSent(
@@ -1121,6 +1257,8 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
     { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] },
     debugFigures(),
     { bodies: true, external: true },
+    undefined,
+    axisM,
   );
   ctx.save();
   ctx.globalAlpha = opacity;
@@ -1150,7 +1288,7 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
   ctx.fillStyle = "#eceae4";
   for (const pixel of sent.dots) {
     ctx.beginPath();
-    ctx.arc(pixel.u, pixel.v, 4 * px, 0, Math.PI * 2);
+    ctx.arc(pixel.u, pixel.v, markerPx * px, 0, Math.PI * 2);
     ctx.fill();
   }
   for (const triad of sent.triads) {

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 test("the desktop waits for a phone and refuses a shutter with none connected", async ({ page }) => {
   await page.goto("/");
@@ -31,7 +31,8 @@ test("the desktop waits for a phone and refuses a shutter with none connected", 
   await expect(page.getByRole("button", { name: "Space sync" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Calibrate" })).toBeDisabled();
   await expect(page.getByRole("switch", { name: "Origin" })).toBeChecked();
-  await expect(page.getByRole("switch", { name: "Rigid bodies" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Rigid body markers" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Orientation axes" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Marker positions" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Stream" })).toBeChecked();
   const opacity = page.getByRole("slider", { name: /Data opacity/ });
@@ -111,6 +112,41 @@ test("leaving the phone page releases the camera", async ({ page }) => {
       }),
     )
     .toBe("ended");
+});
+
+test("the phone camera still fills the stage after the page wakes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPhone(page, "lab-cam");
+  expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(250);
+  const fit = await page.evaluate(() => {
+    const video = document.querySelector("video");
+    const stage = document.querySelector(".stage");
+    if (!(video instanceof HTMLVideoElement) || !(stage instanceof HTMLElement)) return null;
+    const picture = video.getBoundingClientRect();
+    const frame = stage.getBoundingClientRect();
+    const stream = video.srcObject;
+    const live =
+      stream instanceof MediaStream && stream.getVideoTracks().some((track) => track.readyState === "live");
+    return {
+      dx: Math.abs(picture.x - frame.x),
+      dy: Math.abs(picture.y - frame.y),
+      dw: Math.abs(picture.width - frame.width),
+      dh: Math.abs(picture.height - frame.height),
+      live,
+      videoWidth: video.videoWidth,
+    };
+  });
+  expect(fit).not.toBeNull();
+  expect(fit?.dx).toBeLessThanOrEqual(1);
+  expect(fit?.dy).toBeLessThanOrEqual(1);
+  expect(fit?.dw).toBeLessThanOrEqual(1);
+  expect(fit?.dh).toBeLessThanOrEqual(1);
+  expect(fit?.live).toBe(true);
+  expect(fit?.videoWidth).toBeGreaterThan(0);
 });
 
 test("typing a phone id waits until the id is finished", async ({ page }) => {
@@ -198,6 +234,29 @@ test("the phone can pick a saved camera id", async ({ page, request }) => {
   await expect(page.getByLabel("Phone ID")).toHaveValue("saved-cam");
 });
 
+test("the phone draws measured data on the camera", async ({ page, context, request }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await openPhone(phone, "data-cam");
+  const size = await frameSize(phone);
+  await seedLens(request, "data-cam", size.width, size.height);
+  await seedPose(request, "data-cam", size.width, size.height);
+  await phone.goto("/phone.html");
+  await phone.getByRole("button", { name: "Use camera" }).click();
+  await expect(phone.getByRole("button", { name: "Record" })).toBeVisible();
+  await page.goto("/");
+  await expect(page.getByRole("combobox", { name: "Cameras" })).toHaveValue("data-cam");
+  await publishMarker(page);
+  const layer = phone.getByRole("img", { name: "Measured data" });
+  await expect.poll(() => layer.evaluate(ink)).toBeGreaterThan(5);
+  await page.getByRole("switch", { name: "Origin" }).uncheck();
+  await page.getByRole("switch", { name: "Rigid body markers" }).uncheck();
+  await page.getByRole("switch", { name: "Marker positions" }).uncheck();
+  await page.getByRole("switch", { name: "Stream" }).uncheck();
+  await expect.poll(() => layer.evaluate(ink)).toBe(0);
+  await phone.close();
+});
+
 test("a connected phone shows on the desktop and takes the shutter from there", async ({ page, context }) => {
   const phone = await context.newPage();
   await phone.setViewportSize({ width: 390, height: 844 });
@@ -240,6 +299,78 @@ test("double-tapping the desktop picture cycles motion, figures, then clear", as
   await expect(page.getByText("Phone motion")).toHaveCount(0);
   await phone.close();
 });
+
+function ink(node: Element): number {
+  const canvas = node as HTMLCanvasElement;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || canvas.width < 2) return 0;
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  let count = 0;
+  for (let index = 3; index < data.length; index += 4) if (data[index]! > 20) count += 1;
+  return count;
+}
+
+async function frameSize(page: Page): Promise<{ width: number; height: number }> {
+  const text = (await page.getByText(/\d+×\d+/).textContent()) ?? "";
+  const match = /(\d+)×(\d+)/.exec(text);
+  if (!match) throw new Error("No camera size.");
+  return { width: Number(match[1]), height: Number(match[2]) };
+}
+
+async function publishMarker(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        const markers = new WebSocket(`${protocol}//${location.host}/markers`);
+        const timer = window.setTimeout(() => reject(new Error("marker socket")), 5000);
+        markers.onopen = () => {
+          window.clearTimeout(timer);
+          markers.send(JSON.stringify({ role: "desktop" }));
+          markers.send(JSON.stringify({ kind: "markers", points: [{ id: "tip", position_m: [0, 0, 1] }] }));
+          resolve();
+        };
+        markers.onerror = () => reject(new Error("marker socket"));
+      }),
+  );
+}
+
+async function seedPose(request: APIRequestContext, camera: string, width: number, height: number): Promise<void> {
+  const saved = await request.put(`/api/extrinsic?camera=${camera}`, {
+    data: {
+      rotation: [0, 0, 0, 1],
+      translation_m: [0, 0, 0],
+      rms: 0.1,
+      width,
+      height,
+      savedAt: "2020-01-01T00:00:00.000Z",
+    },
+  });
+  expect(saved.ok()).toBeTruthy();
+}
+
+async function seedLens(request: APIRequestContext, camera: string, width: number, height: number): Promise<void> {
+  const saved = await request.put(`/api/calibration?camera=${camera}`, {
+    data: {
+      fx: width,
+      fy: height,
+      cx: width / 2,
+      cy: height / 2,
+      k1: 0,
+      k2: 0,
+      p1: 0,
+      p2: 0,
+      k3: 0,
+      width,
+      height,
+      rms: 0.1,
+      board: { innerCols: 9, innerRows: 6, squareSizeM: 0.025 },
+      viewCount: 4,
+      savedAt: "2020-01-01T00:00:00.000Z",
+    },
+  });
+  expect(saved.ok()).toBeTruthy();
+}
 
 async function sendMotion(page: Page): Promise<void> {
   await page.evaluate(() => {

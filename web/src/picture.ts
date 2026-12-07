@@ -11,7 +11,7 @@ import {
   type Rigid,
 } from "./anchors";
 import { sameFrameShape } from "./camera";
-import { debugFigures, projectSent, vrpnBodies, type Place, type SceneSample, type SentDraw } from "./scene";
+import { debugFigures, poseForBody, projectSent, type Place, type SceneSample, type SentDraw } from "./scene";
 import type { CalibrationCache } from "./session";
 
 export type OverlayLook = {
@@ -19,7 +19,16 @@ export type OverlayLook = {
   readonly stream: boolean;
   readonly origin: boolean;
   readonly bodies: boolean;
+  readonly axes: boolean;
   readonly markers: boolean;
+  readonly axisM?: number;
+};
+
+export type GlyphInk = {
+  readonly px: number;
+  readonly line: number;
+  readonly radius: number;
+  readonly spoke: number;
 };
 
 export type BodyMark = { readonly name: string; readonly dots: readonly Pixel[] };
@@ -65,7 +74,7 @@ export function projectOverlay(
     dots,
     axes: look.origin ? originAxes(lens, pose, place) : null,
     bodies: look.bodies && markers ? rigidBodies(lens, pose, markers, place) : [],
-    sent: projectSent(lens, pose, drawn, { bodies: look.bodies, external: look.stream }, place),
+    sent: projectSent(lens, pose, drawn, { bodies: look.axes, external: look.stream }, place, look.axisM),
   };
 }
 
@@ -85,26 +94,49 @@ export function rigidBodies(lens: Lens, pose: Rigid, markers: readonly Marker[],
   return bodies;
 }
 
+// Screen strokes stay a constant size on the preview. pixelScale is frame pixels per screen pixel.
+export function glyphInk(markerPx: number, pixelScale: number): GlyphInk {
+  const px = pixelScale > 0 && Number.isFinite(pixelScale) ? pixelScale : 1;
+  return { px, line: 2.5 * px, radius: markerPx * px, spoke: 2 * px };
+}
+
+export function overlayPixelScale(canvas: HTMLCanvasElement, width: number, height: number): number {
+  return 1 / shownScale(canvas, width, height);
+}
+
 export function paintOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   overlay: OverlayDraw,
   opacity: number,
+  markerPx = 4,
+  pixelScale?: number,
 ): void {
   if (opacity <= 0) return;
-  const px = 1 / shownScale(ctx.canvas, width, height);
-  const line = 2.5 * px;
+  const ink = glyphInk(markerPx, pixelScale ?? overlayPixelScale(ctx.canvas, width, height));
+  const px = ink.px;
+  const line = ink.line;
+  const radius = ink.radius;
   ctx.save();
   ctx.globalAlpha = opacity;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.fillStyle = "#eceae4";
-  for (const pixel of overlay.dots) fillDot(ctx, pixel);
-  drawBodies(ctx, overlay.bodies, px);
-  drawSent(ctx, overlay.sent, px, line);
+  for (const pixel of overlay.dots) fillDot(ctx, pixel, radius);
+  drawBodies(ctx, overlay.bodies, px, radius);
+  drawSent(ctx, overlay.sent, px, line, radius);
   const axes = overlay.axes;
   if (axes && axes.arrows.length > 0) {
+    if (axes.ring > 0) {
+      ctx.beginPath();
+      ctx.fillStyle = "#ff1f1f";
+      ctx.arc(axes.origin.u, axes.origin.v, axes.ring, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = line;
+      ctx.strokeStyle = "#1a1c20";
+      ctx.stroke();
+    }
     ctx.font = `${14 * px}px sans-serif`;
     for (const arrow of axes.arrows) {
       const color = AXIS_COLOR[arrow.name];
@@ -113,22 +145,14 @@ export function paintOverlay(
       ctx.fillStyle = color;
       ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
     }
-    const hub = 18 * px;
-    ctx.beginPath();
-    ctx.fillStyle = "#ff1f1f";
-    ctx.arc(axes.origin.u, axes.origin.v, hub, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineWidth = 2.5 * px;
-    ctx.strokeStyle = "#1a1c20";
-    ctx.stroke();
   }
   ctx.restore();
 }
 
 function followBody(saved: Rigid, extrinsic: Extrinsic, samples: readonly SceneSample[]): Rigid {
   if (!extrinsic.body || !extrinsic.bodyAt) return saved;
-  const live = vrpnBodies(samples).find((item) => item.name === extrinsic.body);
-  return cameraAt(saved, extrinsic.bodyAt, live?.pose ?? extrinsic.bodyAt);
+  const live = poseForBody(samples, extrinsic.body);
+  return cameraAt(saved, extrinsic.bodyAt, live ?? extrinsic.bodyAt);
 }
 
 function standInLens(width: number, height: number): Lens {
@@ -142,14 +166,17 @@ function shownScale(canvas: HTMLCanvasElement, width: number, height: number): n
   return scale > 0 && Number.isFinite(scale) ? scale : 1;
 }
 
-function fillDot(ctx: CanvasRenderingContext2D, pixel: Pixel) {
+function fillDot(ctx: CanvasRenderingContext2D, pixel: Pixel, radius: number) {
   ctx.beginPath();
   ctx.fillStyle = "#eceae4";
-  ctx.arc(pixel.u, pixel.v, 3, 0, Math.PI * 2);
+  ctx.arc(pixel.u, pixel.v, radius, 0, Math.PI * 2);
   ctx.fill();
+  ctx.lineWidth = radius * 0.35;
+  ctx.strokeStyle = "#1a1c20";
+  ctx.stroke();
 }
 
-function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], px: number) {
+function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], px: number, radius: number) {
   if (bodies.length === 0) return;
   ctx.lineWidth = 2 * px;
   for (let index = 0; index < bodies.length; index += 1) {
@@ -174,13 +201,13 @@ function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], 
     ctx.stroke();
     for (const dot of body.dots) {
       ctx.beginPath();
-      ctx.arc(dot.u, dot.v, 4 * px, 0, Math.PI * 2);
+      ctx.arc(dot.u, dot.v, radius, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 }
 
-function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, line: number) {
+function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, line: number, radius: number) {
   if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0) return;
   for (const fin of sent.fins) fillFin(ctx, fin);
   ctx.strokeStyle = "#e6e6e6";
@@ -197,7 +224,7 @@ function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, lin
     }
     ctx.stroke();
   }
-  for (const pixel of sent.dots) fillDot(ctx, pixel);
+  for (const pixel of sent.dots) fillDot(ctx, pixel, radius);
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
   }
