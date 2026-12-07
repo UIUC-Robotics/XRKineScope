@@ -234,6 +234,179 @@ function snapGrid(value: number, step: number): number {
   return Math.round(value / step) * step;
 }
 
+const GRID_EXTENT_M = 2;
+const GRID_STEP_M = 1;
+const GRID_SPLIT_M = 0.5;
+const TICK_M = 0.08;
+const LABEL_M = 0.14;
+const DIAG = Math.SQRT1_2;
+
+export type GridTag = {
+  readonly text: string;
+  readonly tip: Pixel;
+  readonly at: Pixel;
+};
+
+export type ReferenceGrid = {
+  readonly lines: readonly (readonly Pixel[])[];
+  readonly tags: readonly GridTag[];
+};
+
+type PlacePoint = (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null;
+
+const EMPTY_REFERENCE: ReferenceGrid = { lines: [], tags: [] };
+
+// Motive is Y-up. XY is the negative quadrant. XZ and YZ are the positive quadrants.
+export function cartesianGrid(
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint = project,
+  extentM = GRID_EXTENT_M,
+  stepM = GRID_STEP_M,
+): ReferenceGrid {
+  if (!gridSpan(extentM, stepM)) return EMPTY_REFERENCE;
+  const lines: Pixel[][] = [];
+  const tags: GridTag[] = [];
+  const split = Math.min(stepM, GRID_SPLIT_M);
+  addLattice(lines, lens, pose, place, 0, 1, -extentM, 0, -extentM, 0, stepM, split, null);
+  addLattice(lines, lens, pose, place, 0, 2, 0, extentM, 0, extentM, stepM, split, null);
+  addLattice(lines, lens, pose, place, 1, 2, 0, extentM, 0, extentM, stepM, split, 0);
+  for (const mark of meterMarks(extentM, stepM)) {
+    const label = Math.round(mark / stepM);
+    addMeterTick(lines, tags, lens, pose, place, [-mark, 0, 0], [DIAG, -DIAG, 0], label);
+    addMeterTick(lines, tags, lens, pose, place, [mark, 0, 0], [-DIAG, 0, DIAG], label);
+    addMeterTick(lines, tags, lens, pose, place, [0, -mark, 0], [-DIAG, DIAG, 0], label);
+    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, -DIAG, DIAG], label);
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [DIAG, 0, -DIAG], label);
+  }
+  return { lines, tags };
+}
+
+// Rings sit on the XZ floor. Z is the full Motive axis. Y is the cylinder height.
+export function cylinderGrid(
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint = project,
+  extentM = GRID_EXTENT_M,
+  stepM = GRID_STEP_M,
+): ReferenceGrid {
+  if (!gridSpan(extentM, stepM)) return EMPTY_REFERENCE;
+  const lines: Pixel[][] = [];
+  const tags: GridTag[] = [];
+  const split = Math.min(stepM, GRID_SPLIT_M);
+  for (const mark of meterMarks(extentM, stepM)) {
+    const label = Math.round(mark / stepM);
+    addCircle(lines, lens, pose, place, mark, split);
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [1, 0, 0], label);
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, -mark], [1, 0, 0], label);
+    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, 0, 1], label);
+  }
+  pushRun(lines, lens, pose, place, (z) => [0, 0, z], -extentM, extentM, split);
+  pushRun(lines, lens, pose, place, (y) => [0, y, 0], 0, extentM, split);
+  return { lines, tags };
+}
+
+function gridSpan(extent: number, step: number): boolean {
+  return extent > 0 && step > 0 && Number.isFinite(extent) && Number.isFinite(step);
+}
+
+function meterMarks(extent: number, step: number): number[] {
+  const marks: number[] = [];
+  for (let index = 1; index * step <= extent + step * 1e-9; index += 1) marks.push(snapGrid(index * step, step));
+  return marks;
+}
+
+function meterStops(min: number, max: number, step: number): number[] {
+  const first = Math.ceil(min / step - 1e-9);
+  const last = Math.floor(max / step + 1e-9);
+  const stops: number[] = [];
+  for (let index = first; index <= last; index += 1) stops.push(snapGrid(index * step, step));
+  return stops;
+}
+
+function addLattice(
+  lines: Pixel[][],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  uAxis: 0 | 1 | 2,
+  vAxis: 0 | 1 | 2,
+  uMin: number,
+  uMax: number,
+  vMin: number,
+  vMax: number,
+  step: number,
+  split: number,
+  skipU: number | null,
+): void {
+  for (const u of meterStops(uMin, uMax, step)) {
+    if (skipU !== null && Math.abs(u - skipU) <= step * 1e-6) continue;
+    pushRun(lines, lens, pose, place, (v) => planePoint(uAxis, vAxis, u, v), vMin, vMax, split);
+  }
+  for (const v of meterStops(vMin, vMax, step)) {
+    pushRun(lines, lens, pose, place, (u) => planePoint(uAxis, vAxis, u, v), uMin, uMax, split);
+  }
+}
+
+function addCircle(lines: Pixel[][], lens: Lens, pose: Rigid, place: PlacePoint, radius: number, chord: number): void {
+  const count = Math.max(16, Math.ceil((2 * Math.PI * radius) / chord));
+  for (let index = 0; index < count; index += 1) {
+    const a0 = (2 * Math.PI * index) / count;
+    const a1 = (2 * Math.PI * (index + 1)) / count;
+    const start = place(lens, pose, [radius * Math.cos(a0), 0, radius * Math.sin(a0)]);
+    const end = place(lens, pose, [radius * Math.cos(a1), 0, radius * Math.sin(a1)]);
+    if (start && end) lines.push([start, end]);
+  }
+}
+
+function addMeterTick(
+  lines: Pixel[][],
+  tags: GridTag[],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  at: Vec3,
+  dir: Vec3,
+  meters: number,
+): void {
+  const tip = place(lens, pose, at);
+  const head = place(lens, pose, move(at, dir, TICK_M));
+  const textAt = place(lens, pose, move(at, dir, LABEL_M));
+  if (tip && head) lines.push([tip, head]);
+  if (tip && textAt) tags.push({ text: String(meters), tip, at: textAt });
+}
+
+function pushRun(
+  lines: Pixel[][],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  at: (t: number) => Vec3,
+  from: number,
+  to: number,
+  split: number,
+): void {
+  const span = to - from;
+  const count = Math.max(1, Math.round(Math.abs(span) / split));
+  const piece = span / count;
+  for (let index = 0; index < count; index += 1) {
+    const start = place(lens, pose, at(from + piece * index));
+    const end = place(lens, pose, at(from + piece * (index + 1)));
+    if (start && end) lines.push([start, end]);
+  }
+}
+
+function planePoint(uAxis: 0 | 1 | 2, vAxis: 0 | 1 | 2, u: number, v: number): Vec3 {
+  const point: [number, number, number] = [0, 0, 0];
+  point[uAxis] = u;
+  point[vAxis] = v;
+  return point;
+}
+
+function move(at: Vec3, dir: Vec3, distance: number): Vec3 {
+  return [at[0] + dir[0] * distance, at[1] + dir[1] * distance, at[2] + dir[2] * distance];
+}
+
 // OpenCV forward distortion, for drawing on the camera image. `project` stays pinhole for an undistorted frame.
 export function projectDistorted(lens: Lens, pose: Rigid, world: Vec3): Pixel | null {
   if (!finiteLens(lens) || !finiteVec(world) || !finiteRigid(pose)) return null;
