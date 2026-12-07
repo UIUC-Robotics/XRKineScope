@@ -69,14 +69,14 @@ function PhoneApp() {
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
-  const [figureOpacity, setFigureOpacity] = useState(1);
+  const [figureOpacity, setFigureOpacity] = useState(0.8);
   const [streamOn, setStreamOn] = useState(true);
   const [axisM, setAxisM] = useState(AXIS_M);
   const [finM, setFinM] = useState(FIN_M);
   const [markerPx, setMarkerPx] = useState(MARKER_PX);
   const lookRef = useRef<PictureLook>({
     contrast: 1,
-    opacity: 1,
+    opacity: 0.8,
     debug: false,
     stream: true,
     origin: true,
