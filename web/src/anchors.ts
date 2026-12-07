@@ -204,6 +204,36 @@ export function originAxes(
   return { origin, ring, arrows };
 }
 
+// Motive floor is the XZ plane (y up). Each cell edge is its own segment so a clip behind the camera breaks only that edge.
+export function floorGrid(
+  lens: Lens,
+  pose: Rigid,
+  place: (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null = project,
+  extentM = 2,
+  stepM = 0.5,
+): readonly (readonly Pixel[])[] {
+  if (!(extentM > 0) || !(stepM > 0) || !Number.isFinite(extentM) || !Number.isFinite(stepM)) return [];
+  const lines: Pixel[][] = [];
+  for (let fixed = -extentM; fixed <= extentM + stepM * 0.5; fixed += stepM) {
+    const a = snapGrid(fixed, stepM);
+    for (let along = -extentM; along < extentM - stepM * 0.5; along += stepM) {
+      const b0 = snapGrid(along, stepM);
+      const b1 = snapGrid(along + stepM, stepM);
+      const x0 = place(lens, pose, [b0, 0, a]);
+      const x1 = place(lens, pose, [b1, 0, a]);
+      if (x0 && x1) lines.push([x0, x1]);
+      const z0 = place(lens, pose, [a, 0, b0]);
+      const z1 = place(lens, pose, [a, 0, b1]);
+      if (z0 && z1) lines.push([z0, z1]);
+    }
+  }
+  return lines;
+}
+
+function snapGrid(value: number, step: number): number {
+  return Math.round(value / step) * step;
+}
+
 // OpenCV forward distortion, for drawing on the camera image. `project` stays pinhole for an undistorted frame.
 export function projectDistorted(lens: Lens, pose: Rigid, world: Vec3): Pixel | null {
   if (!finiteLens(lens) || !finiteVec(world) || !finiteRigid(pose)) return null;

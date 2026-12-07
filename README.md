@@ -10,9 +10,9 @@ The two pictures are screenshots of the running pages. The camera picture is a s
 
 The phone page asks for an ID, then opens the camera. Take image, Record, and Calibration are the controls. The phone picture stays the raw camera.
 
-<img src="assets/desktop.jpg" alt="Desktop page. The same lab frame is on the left. The side panel lists lab-cam, Space sync, and the Origin, Rigid bodies, and Sent data switches." width="720">
+<img src="assets/desktop.jpg" alt="Desktop page. The phone picture is on the left, with red and green fins and black station dots on the hanging rig. The side panel lists arm_cam1, four saved views, and the layer switches." width="720">
 
-The desktop page shows that picture once a phone is connected. This shot has no saved calibration, so the icons stay off. Origin draws the world axes. Rigid bodies draws Motive marker sets and VRPN poses. Marker positions draws the unlabeled marker cloud. Stream draws points, poses, and rod fins that arrive on the ingest socket. Take image and Record ask the selected phone to capture.
+The desktop page shows that picture once a phone is connected. This shot is camera arm_cam1, with body arm_cam1 and four saved views. Data opacity is 52% and background contrast is 100%. Arrows are 5 cm, fins are 3.5 cm, and markers are 4 px. The red and green fins and the black dots are a posture on the ingest socket. Origin draws the world axes. Rigid body markers draws Motive marker sets. Orientation axes draws VRPN poses. Marker positions draws the unlabeled marker cloud. Stream draws points, poses, and rod fins that arrive on the ingest socket. Those switches are on in this shot. Take image and Record ask the selected phone to capture.
 
 ## What you can do
 
@@ -22,6 +22,7 @@ You can do the following from the two pages.
 - Solve the lens from a 9 by 6 checkerboard with 25 mm squares.
 - Pair clicked pixels with Motive markers and save that camera pose.
 - Turn Origin, Rigid bodies, Marker positions, and Stream on or off.
+- Double-tap the phone picture to cycle Phone motion, Debug figures, and World fixtures.
 - Send points, poses, and postures as JSON on a WebSocket.
 
 `PRD.md` is the product specification. The pages live in `web/`.
@@ -63,7 +64,15 @@ On this Mac, open the printed `http://127.0.0.1:8731` address. That page shows t
 
 On the iPhone, open a printed `https` address on port 8732, or scan the QR code under it. With more than one address, the first is labeled Top and the last is labeled Bottom. The phone and the Mac must be on the same Wi-Fi. Safari warns that the certificate is not private. The server reuses that certificate across restarts until it expires or this computer's LAN address changes. A reboot of this computer removes the saved certificate, and Safari asks again after that. Tap Show Details, then visit the website.
 
-The phone page asks for an ID before the camera. Type letters, numbers, `-`, or `_`, and the page remembers it. Tap **Use camera** and allow the camera. Tap **Camera off** to release it when you are done. That stops the sensor. **Use camera** opens it again. The page asks for the largest frame the phone will give, preferring the same shape as the saved lens. A different shape needs a new calibration before a still or a clip will save. Tap **Take image** to save a still under `captures/<phone id>/` at the repository root. Tap **Record**, then **Stop**, to save a clip in that same phone folder. The still and the clip include the background contrast and whichever of Origin, Rigid bodies, Marker positions, and Stream are on. Debug figures are included when that view is on and Stream is on. The clip is the camera video. After Stop, the server bakes that contrast and overlay into the file, and a change during the clip is baked from that moment. The camera file is kept as `clip-<time>.mp4.raw`. Data opacity at zero leaves the overlay out. The live phone picture stays the camera. Marker samples, look changes, and stream samples from the take are saved beside the clip. A still is straightened with the saved lens, then the contrast and the overlay are applied. Without a calibration file, neither is saved. The Mac page has the same **Take image** and **Record** buttons. They ask the phone to capture.
+The phone page asks for an ID before the camera. Type letters, numbers, `-`, or `_`, and the page remembers it. Tap **Use camera** and allow the camera. Tap **Camera off** to release it when you are done. That stops the sensor. **Use camera** opens it again. The page asks for the largest frame the phone will give, preferring the same shape as the saved lens. A different shape needs a new calibration before a still or a clip will save. Tap **Take image** to save a still under `captures/<phone id>/` at the repository root. Tap **Record**, then **Stop**, to save a clip in that same phone folder. The still and the clip include the background contrast and whichever of Origin, Rigid bodies, Marker positions, and Stream are on. Debug figures and world fixtures follow the glances below. The clip is the camera video. After Stop, the server bakes that contrast and overlay into the file, and a change during the clip is baked from that moment. The camera file is kept as `clip-<time>.mp4.raw`. Data opacity at zero leaves the overlay out. The live phone draws those same layers on the camera. Contrast stays on the desktop picture and in the saved still and clip. Marker samples, look changes, and stream samples from the take are saved beside the clip. A still is straightened with the saved lens, then the contrast and the overlay are applied. Without a calibration file, neither is saved. The Mac page has the same **Take image** and **Record** buttons. They ask the phone to capture.
+
+### Debug glances
+
+With the camera on, double-tap the picture within about 400 ms to cycle debug views. The same cycle works on the desktop phone picture. A further double-tap clears the glance.
+
+1. **Phone motion** — live IMU text (acceleration with gravity, linear acceleration when the phone reports it, and rotation rate). The phone may ask for motion permission the first time.
+2. **Debug figures** — fixed camera-frame points, two short orientation triads, and a rod. The overlay is labeled **Fixture** so it is clear these do not follow Motive or the phone body. Stream must be on to show them and to bake them into a still or clip.
+3. **World fixtures** — origin axes, an XZ floor grid, a pose at `(1, 1, 1)` m with 10 cm axes, and a nearby rod. These sit in mocap world and move with the calibrated camera, so they need a saved lens and Space sync. Use this glance to check communication, calibration, and that a recording can bake projected data.
 
 Leave the checkerboard in place and carry the phone. The board is 9 by 6 inner corners and 25 mm squares. Tap **Calibration**. The camera buttons go away, and the choices are **Collect**, **Undo**, **Reset**, and **Complete**.
 
@@ -138,6 +147,8 @@ $$
 $$
 T_{wb}^{-1} = \begin{bmatrix} R_b^{\mathsf T} & -R_b^{\mathsf T} t_b \\ 0 & 1 \end{bmatrix}
 $$
+
+Many phones also adjust the picture for hand motion (electronic or optical stabilization). That can shift pixels without moving the Motive body, so under fast camera motion the overlay can sit slightly off the scene. That limit is tracked in [issue #3](https://github.com/skim0119/XRScope/issues/3).
 
 A Motive point then projects with the updated pose and the same lens:
 

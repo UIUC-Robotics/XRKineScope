@@ -369,6 +369,9 @@ function quat(value: unknown): Quat | null {
   return [x / norm, y / norm, z / norm, w / norm];
 }
 
+// Camera-frame debug glance. Pose triads stay short so they read as orientation, not world scale.
+export const DEBUG_POSE_AXIS_M = 0.03;
+
 export function debugFigures(): readonly SceneSample[] {
   const stations = 9;
   const positions: Vec3[] = [];
@@ -398,7 +401,8 @@ export function debugFigures(): readonly SceneSample[] {
       frame: "camera",
       kind: "pose",
       position: [-0.14, 0.02, 0.65],
-      rotation: [0, 0, 0, 1],
+      // Mild yaw/pitch/roll so the triad is clearly oriented, not axis-aligned.
+      rotation: axisAngle(0.55, 0.75, 0.35, 32),
     },
     {
       stream: "vrpn/DebugB",
@@ -406,12 +410,52 @@ export function debugFigures(): readonly SceneSample[] {
       frame: "camera",
       kind: "pose",
       position: [0.16, -0.04, 0.8],
-      rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2],
+      rotation: axisAngle(-0.25, 0.45, 0.85, 48),
     },
     {
       stream: "debug/rod",
       source: "debug",
       frame: "camera",
+      kind: "posture",
+      positions,
+      rotations,
+    },
+  ];
+}
+
+function axisAngle(x: number, y: number, z: number, degrees: number): Quat {
+  const length = Math.hypot(x, y, z);
+  const half = ((degrees * Math.PI) / 180) / 2;
+  const scale = length > 0 ? Math.sin(half) / length : 0;
+  return [x * scale, y * scale, z * scale, Math.cos(half)];
+}
+
+// World-frame fixtures for the calibration glance. The pose triad is drawn at FIXTURE_AXIS_M.
+export const FIXTURE_AXIS_M = 0.1;
+
+export function fixtureFigures(): readonly SceneSample[] {
+  const stations = 9;
+  const positions: Vec3[] = [];
+  const rotations: Quat[] = [];
+  for (let index = 0; index < stations; index += 1) {
+    const along = index / (stations - 1);
+    const roll = (along * Math.PI) / 4;
+    positions.push([0.82 + 0.36 * along, 1 + 0.03 * Math.sin(along * Math.PI), 1]);
+    rotations.push([Math.sin(roll), 0, 0, Math.cos(roll)]);
+  }
+  return [
+    {
+      stream: "debug/body",
+      source: "debug",
+      frame: "mocap_world",
+      kind: "pose",
+      position: [1, 1, 1],
+      rotation: [0, 0, 0, 1],
+    },
+    {
+      stream: "debug/rod",
+      source: "debug",
+      frame: "mocap_world",
       kind: "posture",
       positions,
       rotations,

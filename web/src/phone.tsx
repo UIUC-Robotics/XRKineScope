@@ -6,7 +6,7 @@ import { phoneReconnectMs } from "./link";
 import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
 import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
 import { formatMotion, motionSample } from "./motion";
-import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { DEBUG_POSE_AXIS_M, debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
 import { overlayPixelScale, paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
 import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
@@ -23,7 +23,7 @@ import {
 } from "./session";
 import "./styles.css";
 
-type Glance = "off" | "imu" | "items";
+type Glance = "off" | "imu" | "items" | "rig";
 type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
 type FrameStamp = { mediaTime: number; date: number };
@@ -78,6 +78,7 @@ function PhoneApp() {
     contrast: 1,
     opacity: 0.8,
     debug: false,
+    fixture: false,
     stream: true,
     origin: true,
     bodies: true,
@@ -427,7 +428,7 @@ function PhoneApp() {
         extrinsicRef.current,
         markersRef.current,
         samplesRef.current,
-        { ...look, opacity: 1 },
+        { ...look, opacity: 1, fixture: look.fixture || motionRef.current.glance === "rig" },
       );
       frame = requestAnimationFrame(paint);
     };
@@ -811,10 +812,12 @@ function PhoneApp() {
   function savedLook(): PictureLook {
     const look = lookRef.current;
     const figures = look.debug || motionRef.current.glance === "items";
+    const fixture = look.fixture || motionRef.current.glance === "rig";
     return {
       contrast: look.contrast,
       opacity: look.opacity,
       debug: figures && look.stream,
+      fixture,
       stream: look.stream,
       origin: look.origin,
       bodies: look.bodies,
@@ -848,7 +851,7 @@ function PhoneApp() {
 
   const draftId = parseCameraId(cameraName);
 
-  // shortcut: two taps within 400 ms cycle motion, debug figures, then clear. iOS often skips dblclick on a playing video.
+  // shortcut: two taps within 400 ms cycle motion, debug figures, world fixtures, then clear. iOS often skips dblclick on a playing video.
   function onPictureClick(event: ReactMouseEvent) {
     if (!playing) return;
     const target = event.target;
@@ -860,7 +863,8 @@ function PhoneApp() {
       return;
     }
     state.lastTap = 0;
-    const next: Glance = state.glance === "off" ? "imu" : state.glance === "imu" ? "items" : "off";
+    const next: Glance =
+      state.glance === "off" ? "imu" : state.glance === "imu" ? "items" : state.glance === "items" ? "rig" : "off";
     state.glance = next;
     setGlance(next);
     if (next !== "imu") {
@@ -1259,7 +1263,17 @@ function paintMeasured(
     extrinsic,
     markers,
     samples,
-    { debug: false, stream: look.stream, origin: look.origin, bodies: look.bodies, axes: look.axes, markers: look.markers, axisM: look.axisM, finM: look.finM },
+    {
+      debug: false,
+      fixture: look.fixture,
+      stream: look.stream,
+      origin: look.origin,
+      bodies: look.bodies,
+      axes: look.axes,
+      markers: look.markers,
+      axisM: look.axisM,
+      finM: look.finM,
+    },
     projectDistorted,
   );
   paintOverlay(ctx, width, height, overlay, look.opacity, look.markerPx);
@@ -1274,7 +1288,7 @@ function paintDebug(canvas: HTMLCanvasElement, opacity: number, axisM: number, f
   drawDebug(ctx, opacity, px, axisM, finM, markerPx);
 }
 
-function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, axisM: number, finM: number, markerPx: number) {
+function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, _axisM: number, finM: number, markerPx: number) {
   const canvas = ctx.canvas;
   const focal = Math.max(canvas.width, canvas.height);
   const sent = projectSent(
@@ -1283,7 +1297,7 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, a
     debugFigures(),
     { bodies: true, external: true },
     undefined,
-    axisM,
+    DEBUG_POSE_AXIS_M,
     finM,
   );
   ctx.save();
@@ -1318,6 +1332,12 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, a
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, 2.5 * px);
   }
+  ctx.font = `${14 * px}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  ctx.strokeStyle = "#1a1c20";
+  ctx.fillStyle = "#eceae4";
+  ctx.strokeText("Fixture", 12 * px, 22 * px);
+  ctx.fillText("Fixture", 12 * px, 22 * px);
   ctx.restore();
 }
 
