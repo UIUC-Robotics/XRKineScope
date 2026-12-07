@@ -25,7 +25,7 @@ import {
 } from "./src/cameras";
 import { markersFromNatNet } from "./src/natnet";
 import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
-import { VrpnSession } from "./src/vrpn";
+import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
 import { textRoute, type PictureLook } from "./src/control";
@@ -787,7 +787,7 @@ function acceptMarkers(relay: Relay, socket: WebSocket) {
 const NATNET_GROUP = "239.255.42.99";
 const NATNET_PORT = 1511;
 
-// Node's own UDP socket is refused by macOS local-network privacy (EHOSTUNREACH). A python3 child is allowed and forwards one frame every 200ms.
+// Node's own UDP socket is refused by macOS local-network privacy (EHOSTUNREACH). A python3 child is allowed and forwards one frame each 1/60 s.
 const NATNET_LISTENER = `
 import base64, socket, sys, time
 group, port, ifaces = sys.argv[1], int(sys.argv[2]), sys.argv[3:] or ["0.0.0.0"]
@@ -809,7 +809,7 @@ last = 0.0
 while True:
     packet, addr = sock.recvfrom(65535)
     now = time.monotonic()
-    if now - last < 0.2:
+    if now - last < 1/60:
         continue
     last = now
     sys.stdout.write(addr[0] + " " + base64.b64encode(packet).decode() + "\\n")
@@ -863,14 +863,58 @@ function natnetLine(line: string): { host: string | null; packet: string } {
 const vrpnScript = fileURLToPath(new URL("./vrpn-listen.py", import.meta.url));
 // A body that has not reported for this long has left the stream, so the last pose does not stay up.
 const VRPN_STALE_MS = 500;
+// shortcut: one 60 fps frame. Lower it if the camera is faster and the take should follow.
+const LIVE_POSE_MS = 16;
 
 function listenVrpn(relay: Relay, host: string): ChildProcess {
   const port = process.env.XRK_VRPN_PORT?.trim() || "3883";
   const child = spawn("python3", [vrpnScript, host, port], { stdio: ["ignore", "pipe", "pipe"] });
   const session = new VrpnSession();
   const seen = new Map<string, number>();
+  const sent = new Map<string, VrpnPose>();
+  const queued = new Map<string, VrpnPose>();
   let pending = "";
   let announced = false;
+  let closed = false;
+  let lastForward = 0;
+  let forwardTimer: ReturnType<typeof setTimeout> | null = null;
+  const flush = (now: number) => {
+    if (forwardTimer !== null) {
+      clearTimeout(forwardTimer);
+      forwardTimer = null;
+    }
+    if (closed || queued.size === 0) return;
+    lastForward = now;
+    for (const [stream, pose] of queued) {
+      sent.set(stream, pose);
+      rememberSample(relay.samples, {
+        version: 1,
+        source: "vrpn",
+        stream,
+        kind: "pose",
+        frame: "mocap_world",
+        data: { position_m: pose.position, quaternion_xyzw: pose.rotation },
+      });
+    }
+    queued.clear();
+    broadcastScene(relay);
+  };
+  const notePose = (pose: VrpnPose) => {
+    const stream = `vrpn/${pose.name}`;
+    if (stream.length > 128) return;
+    const now = Date.now();
+    seen.set(stream, now);
+    const held = queued.get(stream) ?? sent.get(stream);
+    if (held && !poseMoved(held, pose)) return;
+    if (!announced) {
+      announced = true;
+      console.log(`xrkinescope vrpn ${host} ${pose.name}`);
+    }
+    queued.set(stream, pose);
+    if (forwardTimer !== null) return;
+    const wait = Math.max(0, LIVE_POSE_MS - (now - lastForward));
+    forwardTimer = setTimeout(() => flush(Date.now()), wait);
+  };
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
     pending += chunk;
@@ -879,24 +923,7 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
     for (const line of lines) {
       if (!line) continue;
       const pose = session.note(Buffer.from(line, "base64"));
-      if (!pose) continue;
-      const stream = `vrpn/${pose.name}`;
-      if (stream.length > 128) continue;
-      const now = Date.now();
-      if (now - (seen.get(stream) ?? 0) < 50) continue;
-      seen.set(stream, now);
-      if (!announced) {
-        announced = true;
-        console.log(`xrkinescope vrpn ${host} ${pose.name}`);
-      }
-      publishScene(relay, {
-        version: 1,
-        source: "vrpn",
-        stream,
-        kind: "pose",
-        frame: "mocap_world",
-        data: { position_m: pose.position, quaternion_xyzw: pose.rotation },
-      });
+      if (pose) notePose(pose);
     }
   });
   child.stderr?.setEncoding("utf8");
@@ -911,13 +938,20 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
       if (now - at < VRPN_STALE_MS) continue;
       gone.push(stream);
       seen.delete(stream);
+      sent.delete(stream);
+      queued.delete(stream);
     }
     if (gone.length > 0) dropStreams(relay, gone);
   }, 200);
   const stop = () => {
+    closed = true;
+    if (forwardTimer !== null) clearTimeout(forwardTimer);
+    forwardTimer = null;
     clearInterval(stale);
     dropStreams(relay, [...seen.keys()]);
     seen.clear();
+    sent.clear();
+    queued.clear();
   };
   child.on("exit", stop);
   child.on("error", (error) => {
@@ -926,11 +960,6 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
   });
   console.log(`xrkinescope vrpn ${host}:${port}`);
   return child;
-}
-
-function publishScene(relay: Relay, value: unknown) {
-  if (!rememberSample(relay.samples, value)) return;
-  broadcastScene(relay);
 }
 
 function dropStreams(relay: Relay, streams: readonly string[]) {
@@ -1007,7 +1036,7 @@ function publishMarkers(relay: Relay, text: string) {
     for (const link of relay.phones.values()) {
       if (!link.takeId) continue;
       const take = relay.takes.get(link.takeId);
-      // shortcut: a take keeps at most 100000 samples, raise it if a long capture drops the early motion.
+      // shortcut: a take keeps at most 100000 samples. At 60 Hz that is about half an hour, raise it if a long capture drops the early motion.
       if (take && take.markers.length < 100_000) take.markers.push({ date, markers: cloud });
     }
   }

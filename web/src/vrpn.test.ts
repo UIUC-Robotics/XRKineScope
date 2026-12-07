@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { VrpnSession } from "./vrpn";
+import { poseMoved, VrpnSession, type VrpnPose } from "./vrpn";
 
 function message(sender: number, type: number, payload: Uint8Array): Uint8Array {
   const pad = (8 - (payload.byteLength % 8)) % 8;
@@ -32,6 +32,13 @@ function tracker(x: number, y: number, z: number, qx: number, qy: number, qz: nu
   view.setFloat64(56, qw, false);
   return payload;
 }
+
+it("ignores a repeated pose and keeps one whose position changed", () => {
+  const pose: VrpnPose = { name: "Wand", position: [0.25, 0, 1], rotation: [0, 0, 0, 1] };
+  expect(poseMoved(pose, pose)).toBe(false);
+  expect(poseMoved(pose, { ...pose, rotation: [0, 0, 0, -1] })).toBe(false);
+  expect(poseMoved(pose, { ...pose, position: [0.25, 0.01, 1] })).toBe(true);
+});
 
 it("reads a tracker pose after the sender and type are named", () => {
   const session = new VrpnSession();
