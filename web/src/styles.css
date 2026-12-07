@@ -1,8 +1,33 @@
 :root {
   color-scheme: dark;
+
+  --bg: #09090d;
+  --panel: #16141f;
+  --surface: #252132;
+  --surface-hover: #332d42;
+  --border: #383145;
+
+  --accent: #a78bfa;
+  --accent-hover: #c4b5fd;
+  --accent-active: #8b5cf6;
+  --accent-muted: #a78bfa20;
+  --accent-text: #16141f;
+
+  --text: #ede9f5;
+  --text-muted: #a39ab5;
+  --disabled: #5b536b;
+
+  --success: #34d399;
+  --danger: #fb7185;
+  --warning: #fbbf24;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
   font-family: system-ui, sans-serif;
-  background: #0c0d10;
-  color: #e7e7ea;
+  background: var(--bg);
+  color: var(--text);
 }
 
 html,
@@ -27,6 +52,21 @@ body,
   object-fit: contain;
   display: block;
   background: #000;
+}
+
+.fill {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+/* Holds the camera under the data canvas. The canvas stays untransformed so later draws show on iOS. */
+.camera-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  transform: translateZ(0);
 }
 
 .still {
@@ -62,19 +102,19 @@ body,
   display: grid;
   justify-items: start;
   gap: 8px;
-  padding: calc(12px + env(safe-area-inset-top)) 16px 28px;
+  padding: calc(12px + env(safe-area-inset-top)) 96px 28px 16px;
   background: linear-gradient(rgba(0, 0, 0, 0.78), transparent);
 }
 
 .identity {
   display: grid;
   gap: 12px;
-  width: min(20rem, 100%);
+  width: min(12rem, 100%);
 }
 
 .camera {
   margin: 0;
-  color: #f4f4f6;
+  color: var(--text);
   font-size: 16px;
   font-weight: 600;
   text-shadow: 0 1px 2px #000;
@@ -82,7 +122,7 @@ body,
 
 .name label {
   gap: 6px;
-  color: #f4f4f6;
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -98,13 +138,13 @@ body,
 .name input:focus-visible,
 .name select:focus-visible,
 .aside select:focus-visible {
-  outline: 2px solid #eceae4;
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
 .motion {
   margin: 0;
-  color: #e7ffe4;
+  color: var(--success);
   font: 11px/1.35 ui-monospace, monospace;
   text-shadow: 0 1px 2px #000;
   pointer-events: none;
@@ -114,10 +154,10 @@ body,
 .name select,
 .aside select {
   padding: 8px;
-  border: 1px solid #34363f;
-  border-radius: 6px;
-  background: #17181d;
-  color: #f4f4f6;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--text);
   font: 16px/1.2 system-ui, sans-serif;
 }
 
@@ -135,6 +175,28 @@ body,
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.82) 36%);
 }
 
+.camera-toggle {
+  position: absolute;
+  z-index: 4;
+  top: calc(12px + env(safe-area-inset-top));
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text);
+  filter: drop-shadow(0 1px 2px #000);
+}
+
+.camera-toggle svg {
+  display: block;
+  flex: none;
+}
+
+.bar.phone:not(:has(button, p)) {
+  display: none;
+}
+
 .bar.phone > button {
   order: 2;
 }
@@ -150,9 +212,9 @@ button.panel {
   align-items: center;
   gap: 8px;
   padding: 8px 14px 8px 10px;
-  border-color: #4a4e59;
-  background: #1c1e26;
-  color: #f4f4f6;
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
 }
 
 button.panel svg {
@@ -162,9 +224,9 @@ button.panel svg {
 
 button.panel:hover:not(:disabled),
 button.panel:active:not(:disabled) {
-  border-color: #c5c6cc;
-  background: #262833;
-  color: #f4f4f6;
+  border-color: var(--text-muted);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .aside .panel {
@@ -181,26 +243,29 @@ button.panel:active:not(:disabled) {
 label {
   display: grid;
   gap: 4px;
-  color: #c5c6cc;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
 input {
   width: 6.5rem;
   padding: 8px;
-  border: 1px solid #34363f;
-  border-radius: 6px;
-  background: #17181d;
-  color: #f4f4f6;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--text);
   font: 16px/1.2 system-ui, sans-serif;
 }
 
 button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   border: 1px solid transparent;
   border-radius: 999px;
   padding: 8px 14px;
-  background: #eceae4;
-  color: #15161a;
+  background: var(--text);
+  color: var(--accent-text);
   font: 500 14px/1.2 system-ui, sans-serif;
   touch-action: manipulation;
   cursor: pointer;
@@ -211,17 +276,52 @@ button:hover:not(:disabled) {
 }
 
 button:active:not(:disabled) {
-  background: #d8d4cb;
+  background: #d8d2e8;
 }
 
 button:focus-visible {
-  outline: 2px solid #eceae4;
+  outline: 2px solid var(--text);
   outline-offset: 2px;
 }
 
 button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+button.capture .capture-mark {
+  display: block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--danger);
+}
+
+button.capture.record .capture-mark {
+  border-radius: 50%;
+}
+
+button.capture.stop {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--accent-text);
+}
+
+button.capture.stop .capture-mark {
+  border-radius: var(--radius-sm);
+  background: var(--accent-text);
+}
+
+button.capture.stop:hover:not(:disabled) {
+  background: #fda4af;
+}
+
+button.capture.stop:active:not(:disabled) {
+  background: #f43f5e;
+}
+
+button.capture.stop:focus-visible {
+  outline-color: var(--danger);
 }
 
 .status,
@@ -254,10 +354,10 @@ button:disabled {
   flex-wrap: wrap;
   align-content: end;
   align-items: end;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 20px 28px;
   padding: 24px 20px 100px;
-  text-align: right;
+  text-align: center;
 }
 
 .wait p {
@@ -266,9 +366,10 @@ button:disabled {
 
 .phone-url {
   display: grid;
-  justify-items: end;
+  justify-items: center;
   gap: 10px;
   max-width: min(28rem, 100%);
+  text-align: center;
 }
 
 .phone-url p {
@@ -277,12 +378,21 @@ button:disabled {
 
 .place {
   margin: 0;
-  color: #c5c6cc;
+  color: var(--text-muted);
   font-size: 13px;
 }
 
 .phone-url canvas {
   border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--text);
+}
+
+.device-label {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .console {
@@ -314,7 +424,7 @@ button:disabled {
   position: absolute;
   z-index: 1;
   box-sizing: border-box;
-  border: 2px solid #f4f4f6;
+  border: 2px solid var(--text);
   border-radius: 50%;
   pointer-events: none;
   transform: translate(-50%, -50%);
@@ -331,8 +441,8 @@ button:disabled {
   min-height: 0;
   overflow: auto;
   padding: 16px;
-  background: #121318;
-  border-left: 1px solid #2a2c33;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -349,58 +459,79 @@ button:disabled {
   gap: 8px;
 }
 
+.layers details.advanced {
+  display: grid;
+  gap: 8px;
+}
+
+.layers details.advanced summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.layers details.advanced summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .layers label {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  color: #f4f4f6;
+  color: var(--text);
   font-size: 16px;
 }
 
-.layers input[type="checkbox"] {
+:is(.layers, .camera-toggle) input[type="checkbox"] {
   box-sizing: border-box;
   flex: none;
   width: 36px;
   height: 22px;
   margin: 0;
   padding: 0;
-  border: 1px solid #4a4e59;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: #121318;
+  background: var(--panel);
   -webkit-appearance: none;
   appearance: none;
   cursor: pointer;
 }
 
-.layers input[type="checkbox"]::after {
+:is(.layers, .camera-toggle) input[type="checkbox"]::after {
   content: "";
   display: block;
   width: 16px;
   height: 16px;
   margin: 2px;
   border-radius: 50%;
-  background: #eceae4;
+  background: var(--accent);
   transition: margin-left 140ms ease;
 }
 
-.layers input[type="checkbox"]:checked {
-  border-color: #eceae4;
-  background: #eceae4;
+:is(.layers, .camera-toggle) input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
-.layers input[type="checkbox"]:checked::after {
+:is(.layers, .camera-toggle) input[type="checkbox"]:checked::after {
   margin-left: 16px;
-  background: #15161a;
+  background: var(--accent-text);
 }
 
-.layers input[type="checkbox"]:hover {
-  border-color: #c5c6cc;
+:is(.layers, .camera-toggle) input[type="checkbox"]:hover {
+  border-color: var(--text-muted);
 }
 
-.layers input[type="checkbox"]:focus-visible {
-  outline: 2px solid #eceae4;
+:is(.layers, .camera-toggle) input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+:is(.layers, .camera-toggle) input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .layers label.tune {
@@ -415,20 +546,20 @@ button:disabled {
 }
 
 .layers label.tune > span span {
-  color: #c5c6cc;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .layers input[type="range"] {
   width: 100%;
   height: 1.25rem;
-  accent-color: #eceae4;
+  accent-color: var(--accent);
   background: transparent;
   border: 0;
 }
 
 .layers input[type="range"]:focus-visible {
-  outline: 2px solid #eceae4;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -452,29 +583,29 @@ button.marker {
   gap: 12px;
   width: 100%;
   border-radius: 12px;
-  border-color: #34363f;
+  border-color: var(--border);
   padding: 10px 12px;
   text-align: left;
-  background: #1c1e26;
-  color: #eceae4;
+  background: var(--surface);
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 button.marker:hover:not(:disabled) {
-  border-color: #c5c6cc;
-  background: #262833;
-  color: #f4f4f6;
+  border-color: var(--text-muted);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 button.marker.on,
 button.marker.on:hover:not(:disabled) {
-  border-color: #eceae4;
-  background: #eceae4;
-  color: #15161a;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .aside a {
-  color: #f4f4f6;
+  color: var(--text);
 }
 
 .arena {
@@ -494,17 +625,17 @@ button.marker.on:hover:not(:disabled) {
 }
 
 .arena > label {
-  color: #f4f4f6;
+  color: var(--text);
   font-size: 16px;
 }
 
 .arena select {
   width: 100%;
   padding: 8px;
-  border: 1px solid #34363f;
-  border-radius: 6px;
-  background: #17181d;
-  color: #f4f4f6;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--text);
   font: 16px/1.2 system-ui, sans-serif;
 }
 

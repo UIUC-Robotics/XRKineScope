@@ -1,9 +1,10 @@
-import { toCanvas } from "qrcode";
+import { create as createQr } from "qrcode";
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { unpackFrame, type CameraSummary } from "./cameras";
 import {
   MIN_ANCHORS,
+  MAX_TUNE_VIEWS,
   bitmapPoint,
   ringBox,
   initialPhase,
@@ -15,7 +16,11 @@ import {
   serializeExtrinsic,
   pairOffset,
   rigidBodyNames,
+  FIT_UNCERTAINTY_PX,
+  searchMarkers,
+  settleAnchors,
   solveCameraPose,
+  tuneOffset,
   type Extrinsic,
   type Anchor,
   type Lens,
@@ -24,12 +29,30 @@ import {
   type Pixel,
   type RgbaImage,
   type Rigid,
+  type TuneView,
 } from "./anchors";
+import { calibrationButtons } from "./calibrate";
 import { paintOverlay, projectOverlay, rigidBodies, type BodyMark, type OverlayDraw } from "./picture";
-import { parseCameraLinks, parseNote, type CameraLink, type CaptureCommand } from "./control";
+import {
+  AXIS_M,
+  AXIS_MAX_M,
+  AXIS_MIN_M,
+  FIN_M,
+  FIN_MAX_M,
+  FIN_MIN_M,
+  MARKER_MAX_PX,
+  MARKER_MIN_PX,
+  MARKER_PX,
+  parseCameraLinks,
+  parseNote,
+  scrollGlyphs,
+  type CameraLink,
+  type CaptureCommand,
+} from "./control";
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
-import { parseSceneMessage, vrpnBodies, type SceneSample } from "./scene";
+import { formatMocap, joinMotion } from "./motion";
+import { bodyPoses, parseSceneMessage, poseForBody, type SceneSample } from "./scene";
 import { applyContrast } from "./tone";
 import "./styles.css";
 
@@ -37,7 +60,7 @@ const RING_MIN = 4;
 const RING_MAX = 240;
 const RING_STEP = 2;
 
-type Glance = "off" | "imu" | "items";
+type Glance = "off" | "imu" | "items" | "rig";
 
 type Freeze = {
   image: RgbaImage;
@@ -50,6 +73,7 @@ type BodyPick = {
   rms: number;
   names: readonly string[];
   selected: string | null;
+  anchors: readonly Anchor[];
 };
 
 function DesktopApp() {
@@ -64,9 +88,12 @@ function DesktopApp() {
   const [samples, setSamples] = useState<readonly SceneSample[]>([]);
   const [showOrigin, setShowOrigin] = useState(true);
   const [showBodies, setShowBodies] = useState(true);
+  const [showAxes, setShowAxes] = useState(true);
   const [showMarkers, setShowMarkers] = useState(true);
   const [showStream, setShowStream] = useState(true);
-  const [dataOpacity, setDataOpacity] = useState(1);
+  const [gridCartesian, setGridCartesian] = useState(false);
+  const [gridCylinder, setGridCylinder] = useState(false);
+  const [dataOpacity, setDataOpacity] = useState(0.8);
   const [contrast, setContrast] = useState(1);
   const [freeze, setFreeze] = useState<Freeze | null>(null);
   const [extrinsic, setExtrinsic] = useState<Extrinsic | null>(null);
@@ -77,12 +104,20 @@ function DesktopApp() {
   const [radius, setRadius] = useState(24);
   const [aim, setAim] = useState<Pixel | null>(null);
   const [attempt, setAttempt] = useState<Rigid | null>(null);
+  const [attemptAnchors, setAttemptAnchors] = useState<readonly Anchor[]>([]);
   const [bodyPick, setBodyPick] = useState<BodyPick | null>(null);
+  const [matching, setMatching] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [layout, setLayout] = useState(0);
   const [glance, setGlance] = useState<Glance>("off");
   const [motions, setMotions] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [axisM, setAxisM] = useState(AXIS_M);
+  const [finM, setFinM] = useState(FIN_M);
+  const [markerPx, setMarkerPx] = useState(MARKER_PX);
   const pictureRef = useRef<HTMLCanvasElement | null>(null);
+  const matchingRef = useRef(false);
+  const searchRef = useRef(0);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const lastTap = useRef(0);
   const glanceRef = useRef<Glance>("off");
   const opacityRef = useRef(dataOpacity);
@@ -91,12 +126,24 @@ function DesktopApp() {
   contrastRef.current = contrast;
   const streamRef = useRef(showStream);
   streamRef.current = showStream;
+  const gridCartesianRef = useRef(gridCartesian);
+  gridCartesianRef.current = gridCartesian;
+  const gridCylinderRef = useRef(gridCylinder);
+  gridCylinderRef.current = gridCylinder;
   const originRef = useRef(showOrigin);
   originRef.current = showOrigin;
   const bodiesRef = useRef(showBodies);
   bodiesRef.current = showBodies;
+  const axesRef = useRef(showAxes);
+  axesRef.current = showAxes;
   const markersRef = useRef(showMarkers);
   markersRef.current = showMarkers;
+  const axisRef = useRef(axisM);
+  axisRef.current = axisM;
+  const finRef = useRef(finM);
+  finRef.current = finM;
+  const markerRef = useRef(markerPx);
+  markerRef.current = markerPx;
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
@@ -140,10 +187,14 @@ function DesktopApp() {
     setFreeze(null);
     setAim(null);
     setAttempt(null);
+    setAttemptAnchors([]);
     setBodyPick(null);
     setActionNotice(null);
     setBitmap(null);
     setStatus(null);
+    searchRef.current += 1;
+    matchingRef.current = false;
+    setMatching(false);
     dispatch({ type: "reset" });
     if (!selected) {
       setCache(null);
@@ -351,10 +402,16 @@ function DesktopApp() {
       freeze ? [] : samples,
       {
         debug: glance === "items",
+        fixture: glance === "rig",
         stream: showStream,
         origin: showOrigin,
         bodies: showBodies,
+        axes: showAxes,
         markers: showMarkers,
+        gridCartesian,
+        gridCylinder,
+        axisM,
+        finM,
       },
     );
     const failedBodies =
@@ -365,11 +422,11 @@ function DesktopApp() {
       ctx,
       image,
       scene,
-      guessLinks(image, cache, attempt, phase),
+      guessLinks(image, cache, attempt, attemptAnchors),
       failedBodies.length > 0 ? failedBodies : scene.bodies,
-      { opacity: dataOpacity, contrast },
+      { opacity: dataOpacity, contrast, markerPx },
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showMarkers, showStream, attempt, phase, dataOpacity, contrast, glance]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showAxes, showMarkers, showStream, gridCartesian, gridCylinder, attempt, attemptAnchors, dataOpacity, contrast, glance, axisM, finM, markerPx]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -381,7 +438,7 @@ function DesktopApp() {
     const ws = linkRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify(currentLook()));
-  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showMarkers]);
+  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showAxes, showMarkers, gridCartesian, gridCylinder, axisM, finM, markerPx]);
 
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
@@ -397,38 +454,89 @@ function DesktopApp() {
       contrast: contrastRef.current,
       opacity: opacityRef.current,
       debug: glanceRef.current === "items",
+      fixture: glanceRef.current === "rig",
       stream: streamRef.current,
       origin: originRef.current,
       bodies: bodiesRef.current,
+      axes: axesRef.current,
       markers: markersRef.current,
+      gridCartesian: gridCartesianRef.current,
+      gridCylinder: gridCylinderRef.current,
+      axisM: axisRef.current,
+      finM: finRef.current,
+      markerPx: markerRef.current,
     };
   }
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      const target = event.target;
+      if (!(target instanceof Node) || !stage.contains(target)) return;
+      if (target instanceof HTMLElement && target.closest("button, a, input, select, textarea, .wait")) return;
+      event.preventDefault();
+      const next = scrollGlyphs(
+        axisRef.current,
+        finRef.current,
+        markerRef.current,
+        event.deltaX,
+        event.deltaY,
+        event.shiftKey,
+        event.altKey,
+        event.deltaMode,
+      );
+      axisRef.current = next.axisM;
+      finRef.current = next.finM;
+      markerRef.current = next.markerPx;
+      setAxisM(next.axisM);
+      setFinM(next.finM);
+      setMarkerPx(next.markerPx);
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, []);
 
   function spaceSync() {
     if (!bitmap) return;
     setFreeze({
       image: { width: bitmap.width, height: bitmap.height, rgba: new Uint8ClampedArray(bitmap.rgba) },
       markers: markers.map(copyMarker),
-      bodies: vrpnBodies(samples),
+      bodies: bodyPoses(samples),
     });
     setAim(null);
-    setAttempt(null);
+    clearAttempt();
     setBodyPick(null);
     setActionNotice(null);
+    cancelSearch();
     dispatch({ type: "reset" });
   }
 
   function cancelPairing() {
     setFreeze(null);
     setAim(null);
-    setAttempt(null);
+    clearAttempt();
     setBodyPick(null);
     setActionNotice(null);
+    cancelSearch();
     dispatch({ type: "reset" });
   }
 
+  function cancelSearch() {
+    searchRef.current += 1;
+    matchingRef.current = false;
+    setMatching(false);
+    setStatus((current) => (current === "Matching circles…" ? null : current));
+  }
+
+  function clearAttempt() {
+    setAttempt(null);
+    setAttemptAnchors([]);
+  }
+
   function pointOnPicture(event: MouseEvent<HTMLCanvasElement>): Pixel | null {
-    if (!freeze || !cache || phase.kind !== "collecting" || bodyPick) return null;
+    if (!freeze || !cache || phase.kind !== "collecting") return null;
     const canvas = pictureRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
@@ -441,7 +549,7 @@ function DesktopApp() {
     );
   }
 
-  // shortcut: two taps within 400 ms cycle motion, debug figures, then clear. Marker clicks keep the picture while pairing.
+  // shortcut: two taps within 400 ms cycle motion, debug figures, world fixtures, then clear. Marker clicks keep the picture while pairing.
   function onCanvasClick(event: MouseEvent<HTMLCanvasElement>) {
     if (clickable) {
       onPictureClick(event);
@@ -453,7 +561,14 @@ function DesktopApp() {
       return;
     }
     lastTap.current = 0;
-    const next: Glance = glanceRef.current === "off" ? "imu" : glanceRef.current === "imu" ? "items" : "off";
+    const next: Glance =
+      glanceRef.current === "off"
+        ? "imu"
+        : glanceRef.current === "imu"
+          ? "items"
+          : glanceRef.current === "items"
+            ? "rig"
+            : "off";
     glanceRef.current = next;
     setGlance(next);
   }
@@ -461,7 +576,8 @@ function DesktopApp() {
   function onPictureClick(event: MouseEvent<HTMLCanvasElement>) {
     const point = pointOnPicture(event);
     if (!point) return;
-    setAttempt(null);
+    cancelSearch();
+    clearAttempt();
     setBodyPick(null);
     setActionNotice(null);
     dispatch({ type: "snap", pixel: point });
@@ -471,92 +587,255 @@ function DesktopApp() {
     setAim(pointOnPicture(event));
   }
 
-  async function calibrate() {
-    if (!freeze || !cache || phase.kind !== "collecting" || phase.pending !== null || phase.anchors.length < MIN_ANCHORS) {
-      return;
-    }
+  function calibrate() {
+    if (matchingRef.current) return;
+    if (!freeze || !cache || phase.kind !== "collecting" || phase.pixels.length < MIN_ANCHORS) return;
+    matchingRef.current = true;
+    setMatching(true);
+    const generation = searchRef.current;
     const lens = scaledLens(cache, freeze.image.width, freeze.image.height);
-    const solved = solveCameraPose(lens, phase.anchors);
-    if (!solved) {
-      setAttempt(null);
-      setBodyPick(null);
-      setActionNotice("No camera pose fits these pairs.");
-      return;
-    }
-    if (solved.rms > 5) {
-      setAttempt(solved.pose);
-      setBodyPick(null);
-      setActionNotice(poseOffsetNotice(lens, solved.pose, solved.rms, phase.anchors));
-      return;
-    }
-    const names = rigidBodyNames(freeze.markers);
-    if (names.length === 0) {
-      setAttempt(solved.pose);
-      setBodyPick(null);
-      setActionNotice("No rigid body in this frame.");
-      return;
-    }
-    setAttempt(null);
+    const pixels = phase.pixels;
+    const cloud = freeze.markers;
+    const frameBodies = freeze.bodies;
+    const frameWidth = freeze.image.width;
+    const frameHeight = freeze.image.height;
+    const savedBody = extrinsic?.body ?? null;
+    const priorViews = extrinsic?.views ?? [];
+    const savedWidth = extrinsic?.width ?? null;
+    const savedHeight = extrinsic?.height ?? null;
+    clearAttempt();
+    setBodyPick(null);
     setActionNotice(null);
-    setBodyPick({ pose: solved.pose, rms: solved.rms, names, selected: names.length === 1 ? names[0] : null });
+    setStatus("Matching circles…");
+    window.setTimeout(() => {
+      void (async () => {
+        try {
+          if (searchRef.current !== generation) return;
+          const found = searchMarkers(lens, pixels, cloud);
+          if (found.kind === "none") {
+            clearAttempt();
+            setBodyPick(null);
+            setActionNotice("No pose matches these circles to the marker cloud.");
+            return;
+          }
+          if (found.kind === "ambiguous") {
+            clearAttempt();
+            setBodyPick(null);
+            setActionNotice("These circles fit more than one set of markers. Click another.");
+            return;
+          }
+          const settled = settleAnchors(lens, found.anchors);
+          if (!settled) {
+            const fit = solveCameraPose(lens, found.anchors);
+            const pose = fit?.pose ?? found.pose;
+            const rms = fit?.rms ?? found.rms;
+            setAttempt(pose);
+            setAttemptAnchors(found.anchors);
+            setBodyPick(null);
+            setActionNotice(poseOffsetNotice(lens, pose, rms, found.anchors));
+            return;
+          }
+          const leftOut = pixels.length - settled.anchors.length;
+          const kept = leftOut > 0 ? `Kept ${settled.anchors.length} of ${pixels.length} circles.` : "";
+          if (savedBody) {
+            if (savedWidth !== null && savedHeight !== null && (savedWidth !== frameWidth || savedHeight !== frameHeight)) {
+              setActionNotice("Saved pose is for a different image size.");
+              return;
+            }
+            const bodyAt = frameBodies.find((item) => item.name === savedBody)?.pose ?? poseForBody(samples, savedBody);
+            await addView(lens, settled.anchors, savedBody, priorViews, bodyAt, frameWidth, frameHeight, kept);
+            return;
+          }
+          const names = rigidBodyNames(cloud);
+          if (names.length === 0) {
+            setAttempt(settled.pose);
+            setAttemptAnchors(settled.anchors);
+            setBodyPick(null);
+            setActionNotice(kept ? `${kept} No rigid body in this frame.` : "No rigid body in this frame.");
+            return;
+          }
+          clearAttempt();
+          setActionNotice(kept || null);
+          setBodyPick({
+            pose: settled.pose,
+            rms: settled.rms,
+            names,
+            selected: names.length === 1 ? (names[0] ?? null) : null,
+            anchors: settled.anchors,
+          });
+        } finally {
+          if (searchRef.current === generation) {
+            matchingRef.current = false;
+            setMatching(false);
+            setStatus((current) => (current === "Matching circles…" ? null : current));
+          }
+        }
+      })();
+    }, 0);
+  }
+
+  async function writeExtrinsic(
+    pose: Rigid,
+    rms: number,
+    width: number,
+    height: number,
+    body: string,
+    bodyAt: Rigid,
+    views: readonly TuneView[],
+  ): Promise<boolean> {
+    if (!selected) return false;
+    const generation = searchRef.current;
+    const savedAt = new Date().toISOString();
+    try {
+      const res = await fetch(`/api/extrinsic?camera=${encodeURIComponent(selected)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(serializeExtrinsic(pose, rms, width, height, savedAt, body, bodyAt, views)),
+      });
+      if (res.status === 409) {
+        setActionNotice("That rigid body is already on another camera.");
+        return false;
+      }
+      if (!res.ok) {
+        setActionNotice("Could not save the pose.");
+        return false;
+      }
+    } catch {
+      setActionNotice("Could not save the pose.");
+      return false;
+    }
+    if (searchRef.current !== generation) return false;
+    setExtrinsic({ pose, rms, width, height, savedAt, body, bodyAt, views });
+    setSaved((current) => {
+      const rest = current.filter((camera) => camera.id !== selected);
+      return [...rest, { id: selected, body }];
+    });
+    return true;
+  }
+
+  async function addView(
+    lens: Lens,
+    anchors: readonly Anchor[],
+    body: string,
+    prior: readonly TuneView[],
+    bodyAt: Rigid | null,
+    width: number,
+    height: number,
+    kept: string,
+  ) {
+    if (!bodyAt) {
+      setActionNotice("That body has no position and orientation in the stream yet.");
+      return;
+    }
+    if (prior.length >= MAX_TUNE_VIEWS) {
+      setActionNotice("30 views are already kept.");
+      return;
+    }
+    const views = [...prior, { bodyAt: copyRigid(bodyAt), anchors }];
+    const tuned = tuneOffset(lens, views);
+    if (!tuned) {
+      setActionNotice("No camera pose fits these views. The new circles were not added.");
+      return;
+    }
+    const wrote = await writeExtrinsic(tuned.pose, tuned.rms, width, height, body, tuned.bodyAt, views);
+    if (!wrote) return;
+    setFreeze(null);
+    setAim(null);
+    clearAttempt();
+    setBodyPick(null);
+    dispatch({ type: "reset" });
+    const note =
+      prior.length === 0
+        ? `Stored view 1. Earlier clicks were not kept. Off by ${tuned.rms.toFixed(1)} px.`
+        : `${views.length} views. Off by ${tuned.rms.toFixed(1)} px.`;
+    setActionNotice(kept ? `${kept} ${note}` : note);
+  }
+
+  async function dropView() {
+    if (matchingRef.current) return;
+    if (!selected || !cache || !extrinsic?.body || !extrinsic.bodyAt || extrinsic.views.length === 0) return;
+    cancelSearch();
+    setBodyPick(null);
+    clearAttempt();
+    if (!freeze || phase.kind !== "collecting") dispatch({ type: "reset" });
+    if (extrinsic.views.length === 1) {
+      try {
+        const res = await fetch(`/api/extrinsic?camera=${encodeURIComponent(selected)}`, { method: "DELETE" });
+        if (!res.ok) {
+          setActionNotice("Could not drop the view.");
+          return;
+        }
+      } catch {
+        setActionNotice("Could not drop the view.");
+        return;
+      }
+      setExtrinsic(null);
+      setSaved((current) => current.map((camera) => (camera.id === selected ? { id: camera.id, body: null } : camera)));
+      setActionNotice("Dropped the saved view.");
+      return;
+    }
+    const views = extrinsic.views.slice(0, -1);
+    const tuned = tuneOffset(scaledLens(cache, extrinsic.width, extrinsic.height), views);
+    if (!tuned) {
+      setActionNotice("No camera pose fits the remaining views.");
+      return;
+    }
+    const wrote = await writeExtrinsic(
+      tuned.pose,
+      tuned.rms,
+      extrinsic.width,
+      extrinsic.height,
+      extrinsic.body,
+      tuned.bodyAt,
+      views,
+    );
+    if (!wrote) return;
+    setActionNotice(`${views.length} views. Off by ${tuned.rms.toFixed(1)} px.`);
   }
 
   async function confirmBody() {
-    if (!freeze || !bodyPick || bodyPick.selected === null || !selected) return;
+    if (!freeze || !cache || !bodyPick || bodyPick.selected === null || !selected) return;
     const body = bodyPick.selected;
     if (saved.some((camera) => camera.id !== selected && camera.body === body)) {
       setActionNotice("That rigid body is already on another camera.");
       return;
     }
-    const savedAt = new Date().toISOString();
     const width = freeze.image.width;
     const height = freeze.image.height;
-    const pose = bodyPick.pose;
-    const rms = bodyPick.rms;
-    const bodyAt = freeze.bodies.find((item) => item.name === body)?.pose ?? null;
-    try {
-      const res = await fetch(`/api/extrinsic?camera=${encodeURIComponent(selected)}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(serializeExtrinsic(pose, rms, width, height, savedAt, body, bodyAt)),
-      });
-      if (res.status === 409) {
-        setActionNotice("That rigid body is already on another camera.");
-        return;
-      }
-      if (!res.ok) {
-        setActionNotice("Could not save the pose.");
-        return;
-      }
-    } catch {
-      setActionNotice("Could not save the pose.");
+    const bodyAt = freeze.bodies.find((item) => item.name === body)?.pose ?? poseForBody(samples, body);
+    if (!bodyAt) {
+      setActionNotice("That body has no position and orientation in the stream yet.");
       return;
     }
-    setExtrinsic({ pose, rms, width, height, savedAt, body, bodyAt });
-    setSaved((current) => {
-      const rest = current.filter((camera) => camera.id !== selected);
-      return [...rest, { id: selected, body }];
-    });
+    const lens = scaledLens(cache, width, height);
+    const views = [{ bodyAt: copyRigid(bodyAt), anchors: bodyPick.anchors }];
+    const tuned = tuneOffset(lens, views);
+    const pose = tuned?.pose ?? bodyPick.pose;
+    const rms = tuned?.rms ?? bodyPick.rms;
+    const wrote = await writeExtrinsic(pose, rms, width, height, body, tuned?.bodyAt ?? copyRigid(bodyAt), views);
+    if (!wrote) return;
     setFreeze(null);
     setAim(null);
-    setAttempt(null);
+    clearAttempt();
     setBodyPick(null);
-    setActionNotice(bodyAt ? null : "No pose for that body in the frozen frame. The overlay stays put.");
-    dispatch({ type: "solved", pose, rms });
+    setActionNotice(null);
+    dispatch({ type: "reset" });
   }
 
   const shown = freeze?.image ?? bitmap;
   const shownMarkers = freeze && freeze.markers.length > 0 ? freeze.markers : markers;
-  const used = new Set(phase.anchors.map((anchor) => anchor.marker.id));
-  const canCalibrate =
-    freeze !== null &&
-    cache !== null &&
-    phase.kind === "collecting" &&
-    phase.pending === null &&
-    phase.anchors.length >= MIN_ANCHORS;
   const sizeMismatch =
     extrinsic !== null && shown !== null && (extrinsic.width !== shown.width || extrinsic.height !== shown.height);
-  const clickable = freeze !== null && cache !== null && phase.kind === "collecting" && bodyPick === null;
+  const clickable = freeze !== null && cache !== null && phase.kind === "collecting";
+  const buttons = calibrationButtons({
+    frozen: freeze !== null,
+    lens: cache !== null,
+    circles: phase.kind === "collecting" ? phase.pixels.length : 0,
+    picking: bodyPick !== null,
+    bodyChosen: bodyPick !== null && bodyPick.selected !== null,
+    views: extrinsic?.views.length ?? 0,
+    matching,
+  });
 
   useEffect(() => {
     if (!clickable) return undefined;
@@ -578,7 +857,7 @@ function DesktopApp() {
 
   return (
     <div className="console">
-      <div className="stage">
+      <div className="stage" ref={stageRef}>
         {shown ? (
           <canvas
             ref={pictureRef}
@@ -591,7 +870,13 @@ function DesktopApp() {
           />
         ) : null}
         {glance === "imu" ? (
-          <pre className="motion">{(selected && motions.get(selected)) || "No motion from the phone."}</pre>
+          <pre className="motion">
+            {motionGlanceText(
+              selected ? motions.get(selected) : undefined,
+              extrinsic?.body ?? (selected ? saved.find((camera) => camera.id === selected)?.body ?? null : null),
+              samples,
+            )}
+          </pre>
         ) : null}
         {rings.map((ring) => (
           <div
@@ -616,7 +901,12 @@ function DesktopApp() {
           <button type="button" onClick={() => sendCommand("photo")}>
             Take image
           </button>
-          <button type="button" onClick={() => sendCommand("record")}>
+          <button
+            type="button"
+            className={recording ? "capture stop" : "capture record"}
+            onClick={() => sendCommand("record")}
+          >
+            <span className="capture-mark" aria-hidden="true" />
             {recording ? "Stop" : "Record"}
           </button>
           {status ? <p className="status">{status}</p> : null}
@@ -645,7 +935,9 @@ function DesktopApp() {
           <PanelGlyph open />
           Hide panel
         </button>
-        <a href="/vr.html">VR arena</a>
+        <button type="button" disabled>
+          VR arena (WIP)
+        </button>
         <p className="count">Cameras</p>
         {links.length === 0 ? (
           <p className="status">No camera connected.</p>
@@ -670,11 +962,12 @@ function DesktopApp() {
             type="button"
             onClick={() => {
               setActionNotice(null);
-              setAttempt(null);
+              clearAttempt();
               setBodyPick(null);
+              cancelSearch();
               dispatch({ type: "undo" });
             }}
-            disabled={freeze === null}
+            disabled={!buttons.undo}
           >
             Undo
           </button>
@@ -682,33 +975,38 @@ function DesktopApp() {
             type="button"
             onClick={() => {
               setActionNotice(null);
-              setAttempt(null);
+              clearAttempt();
               setBodyPick(null);
+              cancelSearch();
               dispatch({ type: "reset" });
             }}
-            disabled={freeze === null}
+            disabled={!buttons.reset}
           >
             Reset
           </button>
-          <button type="button" onClick={cancelPairing} disabled={freeze === null}>
+          <button type="button" onClick={cancelPairing} disabled={!buttons.cancel}>
             Cancel
           </button>
-          <button type="button" onClick={() => void calibrate()} disabled={!canCalibrate}>
+          <button type="button" onClick={() => void calibrate()} disabled={!buttons.calibrate}>
             Calibrate
           </button>
+          <button type="button" onClick={() => void dropView()} disabled={!buttons.dropView}>
+            Drop view
+          </button>
           {bodyPick ? (
-            <button type="button" onClick={() => void confirmBody()} disabled={bodyPick.selected === null}>
+            <button type="button" onClick={() => void confirmBody()} disabled={!buttons.ok}>
               OK
             </button>
           ) : null}
         </div>
-        <p className="count">Anchors {phase.anchors.length}</p>
+        <p className="count">Circles {phase.pixels.length}</p>
         {clickable ? <p className="count">Radius {radius}</p> : null}
         {cacheReady && cache === null && shown ? <p className="status">No calibration yet.</p> : null}
         {sizeMismatch ? <p className="status">Saved pose is for a different image size.</p> : null}
         {phase.kind === "collecting" && phase.notice ? <p className="status">{phase.notice}</p> : null}
         {actionNotice ? <p className="status">{actionNotice}</p> : null}
         {extrinsic?.body && !bodyPick ? <p className="count">Camera body {extrinsic.body}</p> : null}
+        {extrinsic && extrinsic.views.length > 0 ? <p className="count">Views {extrinsic.views.length}</p> : null}
         <div className="layers">
           <label className="tune">
             <span>
@@ -738,13 +1036,59 @@ function DesktopApp() {
               onChange={(event) => setContrast(event.target.valueAsNumber)}
             />
           </label>
+          <label className="tune">
+            <span>
+              Arrows
+              <span>{Math.round(axisM * 100)} cm</span>
+            </span>
+            <input
+              type="range"
+              min={AXIS_MIN_M}
+              max={AXIS_MAX_M}
+              step="any"
+              value={axisM}
+              onChange={(event) => setAxisM(event.target.valueAsNumber)}
+            />
+          </label>
+          <label className="tune">
+            <span>
+              Fins
+              <span>{(finM * 100).toFixed(1)} cm</span>
+            </span>
+            <input
+              type="range"
+              min={FIN_MIN_M}
+              max={FIN_MAX_M}
+              step="any"
+              value={finM}
+              onChange={(event) => setFinM(event.target.valueAsNumber)}
+            />
+          </label>
+          <label className="tune">
+            <span>
+              Markers
+              <span>{Math.round(markerPx)} px</span>
+            </span>
+            <input
+              type="range"
+              min={MARKER_MIN_PX}
+              max={MARKER_MAX_PX}
+              step="any"
+              value={markerPx}
+              onChange={(event) => setMarkerPx(event.target.valueAsNumber)}
+            />
+          </label>
           <label>
             Origin
             <input type="checkbox" role="switch" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
           </label>
           <label>
-            Rigid bodies
+            Rigid body markers
             <input type="checkbox" role="switch" checked={showBodies} onChange={(event) => setShowBodies(event.target.checked)} />
+          </label>
+          <label>
+            Orientation axes
+            <input type="checkbox" role="switch" checked={showAxes} onChange={(event) => setShowAxes(event.target.checked)} />
           </label>
           <label>
             Marker positions
@@ -754,8 +1098,30 @@ function DesktopApp() {
             Stream
             <input type="checkbox" role="switch" checked={showStream} onChange={(event) => setShowStream(event.target.checked)} />
           </label>
+          <details className="advanced">
+            <summary>Advanced tools</summary>
+            <label>
+              Grid (Cartesian)
+              <input
+                type="checkbox"
+                role="switch"
+                checked={gridCartesian}
+                onChange={(event) => setGridCartesian(event.target.checked)}
+              />
+            </label>
+            <label>
+              Grid (Cylinder)
+              <input
+                type="checkbox"
+                role="switch"
+                checked={gridCylinder}
+                onChange={(event) => setGridCylinder(event.target.checked)}
+              />
+            </label>
+          </details>
           {glance === "imu" ? <p className="count">Phone motion</p> : null}
           {glance === "items" ? <p className="count">Debug figures</p> : null}
+          {glance === "rig" ? <p className="count">World fixtures</p> : null}
         </div>
         {freeze && bodyPick ? (
           <>
@@ -780,25 +1146,11 @@ function DesktopApp() {
         {freeze && !bodyPick ? (
           <>
             <p className="count">Markers in millimeters</p>
-            {shownMarkers.length === 0 ? <p className="status">No markers to select.</p> : null}
+            {shownMarkers.length === 0 ? <p className="status">No markers in this frame.</p> : null}
             <ul className="markers">
               {shownMarkers.map((marker) => (
                 <li key={marker.id}>
-                  <button
-                    type="button"
-                    className="marker"
-                    disabled={phase.kind !== "collecting" || used.has(marker.id)}
-                    onClick={() => {
-                      setActionNotice(null);
-                      setAttempt(null);
-                      setBodyPick(null);
-                      dispatch({ type: "pick", marker });
-                    }}
-                  >
-                    <span>{marker.id}</span>
-                    {" "}
-                    <span>{millimeters(marker.position)}</span>
-                  </button>
+                  <span>{marker.id}</span> <span>{millimeters(marker.position)}</span>
                 </li>
               ))}
             </ul>
@@ -825,12 +1177,12 @@ function drawPicture(
   scene: OverlayDraw,
   links: readonly { id: string; from: Pixel; to: Pixel }[],
   bodies: readonly BodyMark[],
-  look: { opacity: number; contrast: number },
+  look: { opacity: number; contrast: number; markerPx: number },
 ) {
   const pixels = new Uint8ClampedArray(image.rgba);
   applyContrast(pixels, look.contrast);
   ctx.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
-  paintOverlay(ctx, image.width, image.height, { ...scene, bodies }, look.opacity);
+  paintOverlay(ctx, image.width, image.height, { ...scene, bodies }, look.opacity, look.markerPx);
   ctx.save();
   ctx.globalAlpha = look.opacity;
   drawGuess(ctx, image, links);
@@ -841,12 +1193,12 @@ function guessLinks(
   image: RgbaImage,
   cache: CalibrationCache | null,
   pose: Rigid | null,
-  phase: Phase,
+  anchors: readonly Anchor[],
 ): readonly { id: string; from: Pixel; to: Pixel }[] {
-  if (!cache || !pose || phase.kind !== "collecting") return [];
+  if (!cache || !pose || anchors.length === 0) return [];
   const lens = scaledLens(cache, image.width, image.height);
   const links: { id: string; from: Pixel; to: Pixel }[] = [];
-  for (const anchor of phase.anchors) {
+  for (const anchor of anchors) {
     const to = project(lens, pose, anchor.marker.position);
     if (to) links.push({ id: anchor.marker.id, from: anchor.pixel, to });
   }
@@ -897,10 +1249,9 @@ function markerRings(
   if (!canvas || !freeze || !Number.isFinite(layout)) return [];
   const placed: { key: string; pixel: Pixel; color: string }[] = [];
   if (aim) placed.push({ key: "aim", pixel: aim, color: "#f4f4f6" });
-  for (const [index, anchor] of phase.anchors.entries()) {
-    placed.push({ key: `anchor-${index}`, pixel: anchor.pixel, color: "#3ddc84" });
+  for (const [index, pixel] of phase.pixels.entries()) {
+    placed.push({ key: `circle-${index}`, pixel, color: "#3ddc84" });
   }
-  if (phase.kind === "collecting" && phase.pending) placed.push({ key: "pending", pixel: phase.pending, color: "#f0c14a" });
   const rings: { key: string; left: number; top: number; size: number; color: string }[] = [];
   for (const ring of placed) {
     const box = placeReticle(canvas, freeze.image.width, freeze.image.height, ring.pixel, radius);
@@ -937,6 +1288,13 @@ function copyMarker(marker: Marker): Marker {
   return { id: marker.id, position };
 }
 
+function copyRigid(pose: Rigid): Rigid {
+  return {
+    rotation: { x: pose.rotation.x, y: pose.rotation.y, z: pose.rotation.z, w: pose.rotation.w },
+    translation: [pose.translation[0], pose.translation[1], pose.translation[2]],
+  };
+}
+
 function poseOffsetNotice(lens: Lens, pose: Rigid, rms: number, anchors: readonly Anchor[]): string {
   const offsets = pairOffset(lens, pose, anchors);
   let worstId = "";
@@ -954,9 +1312,10 @@ function poseOffsetNotice(lens: Lens, pose: Rigid, rms: number, anchors: readonl
   }
   const distance = `Off by ${rms.toFixed(1)} px.`;
   const where = " Colored figures are the Motive rigid bodies. Orange lines run from your clicks to that pose.";
-  if (behind) return `${distance} ${behind} is behind the camera.${where} It has to be within 5.`;
-  if (worstId) return `${distance} Worst is ${worstId} at ${worst.toFixed(1)} px.${where} It has to be within 5.`;
-  return `${distance}${where} It has to be within 5.`;
+  const limit = `It has to be within ${FIT_UNCERTAINTY_PX}.`;
+  if (behind) return `${distance} ${behind} is behind the camera.${where} ${limit}`;
+  if (worstId) return `${distance} Worst is ${worstId} at ${worst.toFixed(1)} px.${where} ${limit}`;
+  return `${distance}${where} ${limit}`;
 }
 
 function millimeters(position: Marker["position"]): string {
@@ -985,6 +1344,23 @@ async function readJson(res: Response): Promise<unknown> {
 
 function cameraLabel(id: string, cameras: readonly CameraSummary[]): string {
   return cameras.find((camera) => camera.id === id)?.body ?? id;
+}
+
+function motionGlanceText(
+  imu: string | undefined,
+  body: string | null,
+  samples: readonly SceneSample[],
+): string {
+  const pose = body ? poseForBody(samples, body) : null;
+  const mocap =
+    body && pose
+      ? formatMocap({
+          name: body,
+          position: pose.translation,
+          quaternion: [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w],
+        })
+      : null;
+  return joinMotion(imu ?? null, mocap) ?? "No motion from the phone.";
 }
 
 function summariesFrom(value: unknown): CameraSummary[] {
@@ -1016,15 +1392,47 @@ function PhoneUrl({ url, place }: { url: string; place: string | null }) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    void toCanvas(canvas, url, { scale: 5 }).catch(() => undefined);
+    paintDotQr(canvas, url);
   }, [url]);
   return (
     <div className="phone-url">
       {place ? <p className="place">{place}</p> : null}
-      <p>{url}</p>
+      <p className="device-label">For Camera Device</p>
       <canvas ref={canvasRef} role="img" aria-label={`QR code for ${url}`} />
+      <p>{url}</p>
     </div>
   );
+}
+
+function paintDotQr(canvas: HTMLCanvasElement, url: string) {
+  try {
+    const qr = createQr(url, { errorCorrectionLevel: "M" });
+    const modules = qr.modules;
+    const cells = modules.size;
+    const scale = 5;
+    const margin = 2;
+    const edge = (cells + margin * 2) * scale;
+    canvas.width = edge;
+    canvas.height = edge;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#09090D";
+    ctx.fillRect(0, 0, edge, edge);
+    ctx.fillStyle = "#EDE9F5";
+    const radius = scale * 0.42;
+    for (let row = 0; row < cells; row++) {
+      for (let col = 0; col < cells; col++) {
+        if (!modules.get(row, col)) continue;
+        const x = (col + margin) * scale + scale / 2;
+        const y = (row + margin) * scale + scale / 2;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } catch {
+    // Leave the previous canvas if encoding fails.
+  }
 }
 
 function placeLabel(index: number, count: number): string | null {

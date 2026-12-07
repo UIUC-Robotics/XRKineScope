@@ -3,11 +3,20 @@ import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { phoneReconnectMs } from "./link";
-import { parseCommand, parseLook, type PictureLook } from "./control";
-import { parseCloud, parseExtrinsic, type Extrinsic, type Marker } from "./anchors";
-import { formatMotion, motionSample } from "./motion";
-import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
-import { paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
+import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
+import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
+import { formatMocap, formatMotion, joinMotion, motionSample } from "./motion";
+import {
+  DEBUG_CAPTION,
+  DEBUG_POSE_AXIS_M,
+  debugFigures,
+  parseSceneMessage,
+  poseForBody,
+  projectSent,
+  type SceneSample,
+  type SentDraw,
+} from "./scene";
+import { overlayPixelScale, paintOverlay, projectDebugTags, projectOverlay, type OverlayDraw } from "./picture";
 import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
@@ -23,7 +32,7 @@ import {
 } from "./session";
 import "./styles.css";
 
-type Glance = "off" | "imu" | "items";
+type Glance = "off" | "imu" | "items" | "rig";
 type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
 type FrameStamp = { mediaTime: number; date: number };
@@ -46,6 +55,7 @@ function reduceApp(session: Session, event: AppEvent): Session {
 
 function PhoneApp() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const stillRef = useRef<HTMLCanvasElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const frameWatch = useRef<number | null>(null);
@@ -56,7 +66,7 @@ function PhoneApp() {
   const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
   cameraRef.current = cameraId ?? "";
-  const commands = useRef<(command: "photo" | "record") => void>(() => undefined);
+  const commands = useRef<(command: "photo" | "record" | "record_start" | "record_stop") => void>(() => undefined);
   const [session, dispatch] = useReducer(reduceApp, initialSession);
   const cacheRef = useRef(session.cache);
   cacheRef.current = session.cache;
@@ -68,22 +78,33 @@ function PhoneApp() {
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
-  const [figureOpacity, setFigureOpacity] = useState(1);
+  const [figureOpacity, setFigureOpacity] = useState(0.8);
   const [streamOn, setStreamOn] = useState(true);
+  const [axisM, setAxisM] = useState(AXIS_M);
+  const [finM, setFinM] = useState(FIN_M);
+  const [markerPx, setMarkerPx] = useState(MARKER_PX);
   const lookRef = useRef<PictureLook>({
     contrast: 1,
-    opacity: 1,
+    opacity: 0.8,
     debug: false,
+    fixture: false,
     stream: true,
     origin: true,
     bodies: true,
+    axes: true,
     markers: true,
+    gridCartesian: false,
+    gridCylinder: false,
+    axisM: AXIS_M,
+    finM: FIN_M,
+    markerPx: MARKER_PX,
   });
   const markersRef = useRef<readonly Marker[]>([]);
   const samplesRef = useRef<readonly SceneSample[]>([]);
   const extrinsicRef = useRef<Extrinsic | null>(null);
   const [motion, setMotion] = useState<string | null>(null);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
+  const dataRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
     glance: "off" as Glance,
     listening: false,
@@ -99,12 +120,18 @@ function PhoneApp() {
   const sessionKind = useRef(session.kind);
   sessionKind.current = session.kind;
 
+  function refreshMotionGlance() {
+    const state = motionRef.current;
+    if (state.glance !== "imu") return;
+    setMotion(motionWithMocap(state.lines, extrinsicRef.current, samplesRef.current));
+  }
+
   useEffect(() => {
     const state = motionRef.current;
     const paint = () => {
       state.flush = 0;
       state.lastPaint = performance.now();
-      if (state.glance === "imu") setMotion(state.lines);
+      if (state.glance === "imu") setMotion(motionWithMocap(state.lines, extrinsicRef.current, samplesRef.current));
       const ws = linkRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN || state.lines === state.sent) return;
       state.sent = state.lines;
@@ -142,7 +169,7 @@ function PhoneApp() {
       if (handle !== null && video && typeof video.cancelVideoFrameCallback === "function") {
         video.cancelVideoFrameCallback(handle);
       }
-      stopTracks(video);
+      stopTracks(video, streamRef);
     };
   }, []);
 
@@ -187,7 +214,10 @@ function PhoneApp() {
           poseBody && typeof poseBody === "object" && poseBody !== null && "extrinsic" in poseBody
             ? poseBody.extrinsic
             : null;
-        if (!cancelled) extrinsicRef.current = parseExtrinsic(wrapped);
+        if (!cancelled) {
+          extrinsicRef.current = parseExtrinsic(wrapped);
+          refreshMotionGlance();
+        }
       } catch {
         if (!cancelled) dispatch({ type: "load-failed", notice: "Could not load the saved calibration." });
       } finally {
@@ -208,6 +238,8 @@ function PhoneApp() {
     let named = false;
     let socket: WebSocket | null = null;
     let retry = 0;
+    let restoreTimer = 0;
+    let mutedTrack: MediaStreamTrack | null = null;
 
     const connect = () => {
       named = false;
@@ -244,8 +276,16 @@ function PhoneApp() {
           markersRef.current = cloud;
           return;
         }
+        if (isRecord(value) && value.kind === "extrinsic" && value.camera === cameraRef.current) {
+          extrinsicRef.current = parseExtrinsic(value.extrinsic);
+          refreshMotionGlance();
+          return;
+        }
         const scene = parseSceneMessage(value);
-        if (scene) samplesRef.current = scene;
+        if (scene) {
+          samplesRef.current = scene;
+          refreshMotionGlance();
+        }
       };
       ws.onclose = (event) => {
         if (!alive || socket !== ws) return;
@@ -253,7 +293,8 @@ function PhoneApp() {
         if (delay === null) {
           alive = false;
           window.clearTimeout(retry);
-          stopTracks(videoRef.current);
+          window.clearTimeout(restoreTimer);
+          stopTracks(videoRef.current, streamRef);
           setPlaying(false);
           return;
         }
@@ -287,27 +328,78 @@ function PhoneApp() {
         });
     }, PREVIEW_IDLE_MS);
 
+    const rebuild = (stream: MediaStream) => {
+      // shortcut: after the phone sleeps, iOS keeps the frames and paints the camera layer small. Detach and restore the same stream so the layer is built again.
+      if (!alive || streamRef.current === null) return;
+      const video = videoRef.current;
+      if (!video) return;
+      streamRef.current = stream;
+      video.srcObject = null;
+      window.clearTimeout(restoreTimer);
+      restoreTimer = window.setTimeout(() => {
+        if (!alive || streamRef.current !== stream) return;
+        const current = videoRef.current;
+        if (!current) return;
+        current.srcObject = stream;
+        void current.play().catch(() => undefined);
+      }, 100);
+    };
+    const onUnmute = () => {
+      mutedTrack?.removeEventListener("unmute", onUnmute);
+      mutedTrack = null;
+      const stream = videoRef.current?.srcObject;
+      if (!(stream instanceof MediaStream)) return;
+      rebuild(stream);
+    };
+    const dropUnmute = () => {
+      mutedTrack?.removeEventListener("unmute", onUnmute);
+      mutedTrack = null;
+    };
+    const restoreVisible = () => {
+      const video = videoRef.current;
+      const stream = video?.srcObject;
+      if (!(stream instanceof MediaStream)) return;
+      const live = stream.getVideoTracks().find((track) => track.readyState === "live");
+      if (!live) return;
+      dropUnmute();
+      if (live.muted) {
+        mutedTrack = live;
+        live.addEventListener("unmute", onUnmute);
+        return;
+      }
+      rebuild(stream);
+    };
     const release = () => {
       alive = false;
       window.clearTimeout(retry);
+      window.clearTimeout(restoreTimer);
+      dropUnmute();
       const recorder = recorderRef.current;
       if (recorder?.state === "recording") recorder.stop();
-      stopTracks(videoRef.current);
+      stopTracks(videoRef.current, streamRef);
       socket?.close();
       setPlaying(false);
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) release();
+      else restoreVisible();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") restoreVisible();
     };
     window.addEventListener("pagehide", release);
     window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       window.removeEventListener("pagehide", release);
       window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibility);
+      dropUnmute();
       alive = false;
       window.clearInterval(timer);
       window.clearTimeout(retry);
+      window.clearTimeout(restoreTimer);
       if (linkRef.current === socket) linkRef.current = null;
       socket?.close();
     };
@@ -340,6 +432,39 @@ function PhoneApp() {
   }, [review, session]);
 
   useEffect(() => {
+    if (!playing) return undefined;
+    const video = videoRef.current;
+    const canvas = dataRef.current;
+    if (!video || !canvas) return undefined;
+    let frame = 0;
+    let alive = true;
+    const paint = () => {
+      if (!alive) return;
+      const look = lookRef.current;
+      const filter = look.contrast === 1 ? "" : `contrast(${look.contrast})`;
+      if (video.style.filter !== filter) video.style.filter = filter;
+      const opacity = String(look.opacity);
+      if (canvas.style.opacity !== opacity) canvas.style.opacity = opacity;
+      paintMeasured(
+        canvas,
+        video,
+        cacheRef.current,
+        extrinsicRef.current,
+        markersRef.current,
+        samplesRef.current,
+        { ...look, opacity: 1, fixture: look.fixture || motionRef.current.glance === "rig" },
+      );
+      frame = requestAnimationFrame(paint);
+    };
+    frame = requestAnimationFrame(paint);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(frame);
+      video.style.filter = "";
+    };
+  }, [playing]);
+
+  useEffect(() => {
     if (glance !== "items") return undefined;
     const video = videoRef.current;
     const canvas = itemsRef.current;
@@ -350,16 +475,17 @@ function PhoneApp() {
       if (width === 0 || height === 0) return;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
+      canvas.style.opacity = String(figureOpacity);
       if (!streamOn) {
         canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
         return;
       }
-      paintDebug(canvas, figureOpacity);
+      paintDebug(canvas, 1, axisM, finM, markerPx);
     };
     paint();
     video.addEventListener("resize", paint);
     return () => video.removeEventListener("resize", paint);
-  }, [glance, figureOpacity, streamOn]);
+  }, [glance, figureOpacity, streamOn, axisM, finM, markerPx]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -415,14 +541,14 @@ function PhoneApp() {
         }
         continue;
       }
-      stopTracks(video);
+      stopTracks(video, streamRef);
+      streamRef.current = stream;
       video.srcObject = stream;
       video.muted = true;
       try {
         await video.play();
       } catch (caught) {
-        stopStream(stream);
-        video.srcObject = null;
+        stopTracks(video, streamRef);
         setError(errorText(caught));
         return;
       }
@@ -436,10 +562,24 @@ function PhoneApp() {
         }
         return;
       }
-      stopStream(stream);
-      video.srcObject = null;
+      stopTracks(video, streamRef);
     }
     setError(errorText(lastError ?? "The camera request failed."));
+  }
+
+  function closeCamera() {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      stopFrameWatch();
+      recorder.stop();
+    }
+    const video = videoRef.current;
+    stopTracks(video, streamRef);
+    if (video) video.srcObject = null;
+    setReview(null);
+    setPlaying(false);
+    setStatus("Camera off.");
+    if (session.kind === "capturing") dispatch({ type: "leave" });
   }
 
   async function takeImage() {
@@ -471,7 +611,7 @@ function PhoneApp() {
         samplesRef.current,
         look,
       );
-      const blob = await imageJpeg(straight, 0.92, overlay, look.opacity);
+      const blob = await imageJpeg(straight, 0.92, overlay, look.opacity, look.markerPx, liveGlyphPx());
       if (!blob) {
         tell({ status: "Could not save the image." });
         return;
@@ -487,13 +627,20 @@ function PhoneApp() {
     }
   }
 
-  async function toggleRecord() {
+  function isRecording(): boolean {
     const current = recorderRef.current;
-    if (current && current.state !== "inactive") {
-      stopFrameWatch();
-      current.stop();
-      return;
-    }
+    return current !== null && current.state !== "inactive";
+  }
+
+  function stopRecord() {
+    const current = recorderRef.current;
+    if (!current || current.state === "inactive") return;
+    stopFrameWatch();
+    current.stop();
+  }
+
+  async function startRecord() {
+    if (isRecording()) return;
     const video = videoRef.current;
     const cache = session.cache;
     if (!video || !cache) {
@@ -548,6 +695,11 @@ function PhoneApp() {
     tell({ recording: true, date: startedDate, takeId });
   }
 
+  async function toggleRecord() {
+    if (isRecording()) stopRecord();
+    else await startRecord();
+  }
+
   function watchFrames(video: HTMLVideoElement, stamps: FrameStamp[]) {
     if (typeof video.requestVideoFrameCallback !== "function") return;
     const onFrame: VideoFrameRequestCallback = (_now, metadata) => {
@@ -595,7 +747,7 @@ function PhoneApp() {
       const noted = await fetch("/api/takes", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look }),
+        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, glyphPx: liveGlyphPx() }),
       });
       const body = noted.ok ? await readJson(noted) : null;
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
@@ -682,24 +834,43 @@ function PhoneApp() {
     lookRef.current = look;
     setFigureOpacity(look.opacity);
     setStreamOn(look.stream);
+    setAxisM(look.axisM);
+    setFinM(look.finM);
+    setMarkerPx(look.markerPx);
+  }
+
+  function liveGlyphPx(): number {
+    const canvas = dataRef.current;
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return 1;
+    return overlayPixelScale(canvas, canvas.width, canvas.height);
   }
 
   function savedLook(): PictureLook {
     const look = lookRef.current;
     const figures = look.debug || motionRef.current.glance === "items";
+    const fixture = look.fixture || motionRef.current.glance === "rig";
     return {
       contrast: look.contrast,
       opacity: look.opacity,
       debug: figures && look.stream,
+      fixture,
       stream: look.stream,
       origin: look.origin,
       bodies: look.bodies,
+      axes: look.axes,
       markers: look.markers,
+      gridCartesian: look.gridCartesian,
+      gridCylinder: look.gridCylinder,
+      axisM: look.axisM,
+      finM: look.finM,
+      markerPx: look.markerPx,
     };
   }
 
   commands.current = (command) => {
     if (command === "photo") void takeImage();
+    else if (command === "record_start") void startRecord();
+    else if (command === "record_stop") stopRecord();
     else void toggleRecord();
   };
 
@@ -720,7 +891,7 @@ function PhoneApp() {
 
   const draftId = parseCameraId(cameraName);
 
-  // shortcut: two taps within 400 ms cycle motion, debug figures, then clear. iOS often skips dblclick on a playing video.
+  // shortcut: two taps within 400 ms cycle motion, debug figures, world fixtures, then clear. iOS often skips dblclick on a playing video.
   function onPictureClick(event: ReactMouseEvent) {
     if (!playing) return;
     const target = event.target;
@@ -732,14 +903,15 @@ function PhoneApp() {
       return;
     }
     state.lastTap = 0;
-    const next: Glance = state.glance === "off" ? "imu" : state.glance === "imu" ? "items" : "off";
+    const next: Glance =
+      state.glance === "off" ? "imu" : state.glance === "imu" ? "items" : state.glance === "items" ? "rig" : "off";
     state.glance = next;
     setGlance(next);
     if (next !== "imu") {
       setMotion(null);
       return;
     }
-    setMotion(state.lines);
+    setMotion(motionWithMocap(state.lines, extrinsicRef.current, samplesRef.current));
     if (state.listening) return;
     void enableMotion();
   }
@@ -820,7 +992,24 @@ function PhoneApp() {
         ) : null}
         {motion ? <pre className="motion">{motion}</pre> : null}
       </form>
-      <video ref={videoRef} className="fill" playsInline muted autoPlay />
+      <label className="camera-toggle">
+        <CameraGlyph />
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="Camera"
+          checked={playing}
+          disabled={review !== null}
+          onChange={(event) => {
+            if (event.target.checked) void openCamera();
+            else closeCamera();
+          }}
+        />
+      </label>
+      <div className="camera-layer">
+        <video ref={videoRef} className="fill" playsInline muted autoPlay />
+      </div>
+      {playing ? <canvas ref={dataRef} className="figures" role="img" aria-label="Measured data" /> : null}
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
       {glance === "items" ? (
         <canvas ref={itemsRef} className="figures" role="img" aria-label="Debug figures" />
@@ -857,18 +1046,19 @@ function PhoneApp() {
             <button type="button" onClick={() => void takeImage()}>
               Take image
             </button>
-            <button type="button" onClick={toggleRecord}>
+            <button
+              type="button"
+              className={recording ? "capture stop" : "capture record"}
+              onClick={toggleRecord}
+            >
+              <span className="capture-mark" aria-hidden="true" />
               {recording ? "Stop" : "Record"}
             </button>
             <button type="button" disabled={!loadSettled} onClick={begin}>
               Calibration
             </button>
           </>
-        ) : (
-          <button type="button" onClick={() => void openCamera()}>
-            Use camera
-          </button>
-        )}
+        ) : null}
         {session.kind === "capturing" ? <p className="count">Kept views {session.views.length}</p> : null}
         {"notice" in session && session.notice ? <p className="status">{session.notice}</p> : null}
         {error ? <p className="status">{error}</p> : null}
@@ -909,6 +1099,21 @@ function motionPermission(): (() => Promise<string>) | null {
   };
 }
 
+function CameraGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M8.2 7.2 9.4 5.6h5.2l1.2 1.6H19a1.6 1.6 0 0 1 1.6 1.6v9.2A1.6 1.6 0 0 1 19 19.6H5A1.6 1.6 0 0 1 3.4 18V8.8A1.6 1.6 0 0 1 5 7.2h3.2Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="13.2" r="3.1" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
 function socketUrl(): string {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${location.host}/camera`;
@@ -927,14 +1132,21 @@ function videoImage(video: HTMLVideoElement): ImageData | null {
   return ctx.getImageData(0, 0, width, height);
 }
 
-function imageJpeg(image: ImageData, quality: number, overlay: OverlayDraw, opacity: number): Promise<Blob | null> {
+function imageJpeg(
+  image: ImageData,
+  quality: number,
+  overlay: OverlayDraw,
+  opacity: number,
+  markerPx: number,
+  pixelScale: number,
+): Promise<Blob | null> {
   const canvas = document.createElement("canvas");
   canvas.width = image.width;
   canvas.height = image.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return Promise.resolve(null);
   ctx.putImageData(image, 0, 0);
-  paintOverlay(ctx, image.width, image.height, overlay, opacity);
+  paintOverlay(ctx, image.width, image.height, overlay, opacity, markerPx, pixelScale);
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
   });
@@ -1027,9 +1239,12 @@ function preferredMime(): string | null {
   return null;
 }
 
-function stopTracks(video: HTMLVideoElement | null) {
+function stopTracks(video: HTMLVideoElement | null, held?: { current: MediaStream | null } | null) {
+  const extra = held?.current ?? null;
+  if (held) held.current = null;
   const current = video?.srcObject;
   if (current instanceof MediaStream) stopStream(current);
+  if (extra && extra !== current) stopStream(extra);
 }
 
 function stopStream(stream: MediaStream) {
@@ -1040,6 +1255,19 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   if (error instanceof Error) return error.name;
   return "The camera request failed.";
+}
+
+function motionWithMocap(imu: string, extrinsic: Extrinsic | null, samples: readonly SceneSample[]): string {
+  const body = extrinsic?.body ?? null;
+  if (!body) return imu;
+  const pose = poseForBody(samples, body);
+  if (!pose) return imu;
+  const mocap = formatMocap({
+    name: body,
+    position: pose.translation,
+    quaternion: [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w],
+  });
+  return joinMotion(imu, mocap) ?? imu;
 }
 
 function readStoredCamera(): string {
@@ -1070,37 +1298,71 @@ function captureUrl(kind: "photos" | "clips", camera: string): string {
   return `/api/${kind}?camera=${encodeURIComponent(camera)}`;
 }
 
+function paintMeasured(
+  canvas: HTMLCanvasElement,
+  video: HTMLVideoElement,
+  cache: CalibrationCache | null,
+  extrinsic: Extrinsic | null,
+  markers: readonly Marker[],
+  samples: readonly SceneSample[],
+  look: PictureLook,
+) {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || width === 0 || height === 0) return;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  ctx.clearRect(0, 0, width, height);
+  const overlay = projectOverlay(
+    width,
+    height,
+    cache,
+    extrinsic,
+    markers,
+    samples,
+    {
+      debug: false,
+      fixture: look.fixture,
+      stream: look.stream,
+      origin: look.origin,
+      bodies: look.bodies,
+      axes: look.axes,
+      markers: look.markers,
+      gridCartesian: look.gridCartesian,
+      gridCylinder: look.gridCylinder,
+      axisM: look.axisM,
+      finM: look.finM,
+    },
+    projectDistorted,
+  );
+  paintOverlay(ctx, width, height, overlay, look.opacity, look.markerPx);
+}
+
 const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 
-function paintDebug(canvas: HTMLCanvasElement, opacity: number, px = pixelScale(canvas)) {
+function paintDebug(canvas: HTMLCanvasElement, opacity: number, axisM: number, finM: number, markerPx: number, px = overlayPixelScale(canvas, canvas.width, canvas.height)) {
   const ctx = canvas.getContext("2d");
   if (!ctx || canvas.width === 0 || canvas.height === 0) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  drawDebug(ctx, opacity, px);
+  drawDebug(ctx, opacity, px, axisM, finM, markerPx);
 }
 
-function pixelScale(canvas: HTMLCanvasElement): number {
-  const rect = canvas.getBoundingClientRect();
-  const shown = Math.min(rect.width / canvas.width, rect.height / canvas.height);
-  return 1 / (shown > 0 && Number.isFinite(shown) ? shown : 1);
-}
-
-function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
+function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, _axisM: number, _finM: number, markerPx: number) {
   const canvas = ctx.canvas;
   const focal = Math.max(canvas.width, canvas.height);
-  const sent = projectSent(
-    { fx: focal, fy: focal, cx: canvas.width / 2, cy: canvas.height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 },
-    { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] },
-    debugFigures(),
-    { bodies: true, external: true },
-  );
+  const lens = { fx: focal, fy: focal, cx: canvas.width / 2, cy: canvas.height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 };
+  const pose = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] as const };
+  const sent = projectSent(lens, pose, debugFigures(), { bodies: true, external: true }, undefined, DEBUG_POSE_AXIS_M, DEBUG_POSE_AXIS_M);
+  const tags = projectDebugTags(lens, pose);
+  const line = 2.5 * px;
   ctx.save();
   ctx.globalAlpha = opacity;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   for (const fin of sent.fins) fillRibbon(ctx, fin.ribbon, DEBUG_AXIS[fin.name]);
   ctx.strokeStyle = "#e6e6e6";
-  ctx.lineWidth = 2.5 * px;
+  ctx.lineWidth = line;
   for (const points of sent.lines) {
     tracePixels(ctx, points, false);
     ctx.stroke();
@@ -1110,23 +1372,35 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
     ctx.lineWidth = px;
     tracePixels(ctx, fin.ribbon, true);
     ctx.stroke();
-    ctx.strokeStyle = DEBUG_AXIS[fin.name];
-    ctx.lineWidth = 2 * px;
+  }
+  ctx.fillStyle = "#000000";
+  for (const pixel of sent.stations) {
     ctx.beginPath();
-    for (const rib of fin.ribs) {
-      ctx.moveTo(rib.origin.u, rib.origin.v);
-      ctx.lineTo(rib.tip.u, rib.tip.v);
-    }
-    ctx.stroke();
+    ctx.arc(pixel.u, pixel.v, markerPx * px, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.fillStyle = "#eceae4";
   for (const pixel of sent.dots) {
     ctx.beginPath();
-    ctx.arc(pixel.u, pixel.v, 4 * px, 0, Math.PI * 2);
+    ctx.arc(pixel.u, pixel.v, markerPx * px, 0, Math.PI * 2);
     ctx.fill();
   }
   for (const triad of sent.triads) {
-    for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, 2.5 * px);
+    for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, line);
+  }
+  ctx.font = `${14 * px}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  ctx.strokeStyle = "#1a1c20";
+  ctx.fillStyle = "#eceae4";
+  ctx.strokeText(DEBUG_CAPTION, 12 * px, 22 * px);
+  ctx.fillText(DEBUG_CAPTION, 12 * px, 22 * px);
+  ctx.font = `${12 * px}px sans-serif`;
+  for (const tag of tags) {
+    strokeDebugArrow(ctx, "#eceae4", tag.tip, tag.at, line * 0.7);
+    ctx.strokeStyle = "#1a1c20";
+    ctx.fillStyle = "#eceae4";
+    ctx.strokeText(tag.text, tag.at.u + 4 * px, tag.at.v);
+    ctx.fillText(tag.text, tag.at.u + 4 * px, tag.at.v);
   }
   ctx.restore();
 }
@@ -1134,11 +1408,8 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number) {
 function fillRibbon(ctx: CanvasRenderingContext2D, points: SentDraw["dots"], color: string) {
   if (points.length < 3) return;
   tracePixels(ctx, points, true);
-  ctx.save();
-  ctx.globalAlpha *= 0.3;
   ctx.fillStyle = color;
   ctx.fill();
-  ctx.restore();
 }
 
 function tracePixels(ctx: CanvasRenderingContext2D, points: readonly { u: number; v: number }[], close: boolean) {

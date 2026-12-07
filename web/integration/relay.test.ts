@@ -122,6 +122,45 @@ it("tells the desktop when a photo has no phone, then delivers the command", asy
   desktop.close();
 });
 
+it("starts and stops recording through the HTTP API", async () => {
+  const missing = await fetch(`http://127.0.0.1:${httpPort}/api/recording/start?camera=lab-cam`, { method: "POST" });
+  expect(missing.status).toBe(404);
+
+  const phone = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const phoneBox = textInbox(phone);
+  phone.send(JSON.stringify({ role: "phone", camera: "lab-cam" }));
+  await waitForRecordingCamera("lab-cam");
+
+  const started = await fetch(`http://127.0.0.1:${httpPort}/api/recording/start?camera=lab-cam`, { method: "POST" });
+  expect(started.status).toBe(200);
+  const startBody = (await started.json()) as { changed: boolean; command: string; camera: string; serverDate: number };
+  expect(startBody).toMatchObject({ changed: true, command: "record_start", camera: "lab-cam" });
+  expect(typeof startBody.serverDate).toBe("number");
+  const startCommand = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_start");
+  expect(JSON.parse(startCommand)).toEqual({ command: "record_start" });
+
+  phone.send(JSON.stringify({ recording: true, date: startBody.serverDate, takeId: "take-1" }));
+  await waitForRecordingState("lab-cam", true);
+
+  const again = await fetch(`http://127.0.0.1:${httpPort}/api/recording/start`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ camera: "lab-cam" }),
+  });
+  expect(again.status).toBe(200);
+  expect(await again.json()).toMatchObject({ changed: false, recording: true, takeId: "take-1" });
+
+  const status = await readJson(`http://127.0.0.1:${httpPort}/api/recording?camera=lab-cam`);
+  expect(status).toMatchObject({ camera: "lab-cam", recording: true, takeId: "take-1" });
+
+  const stopped = await fetch(`http://127.0.0.1:${httpPort}/api/recording/stop?camera=lab-cam`, { method: "POST" });
+  expect(stopped.status).toBe(200);
+  expect(await stopped.json()).toMatchObject({ changed: true, command: "record_stop", camera: "lab-cam" });
+  const stopCommand = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_stop");
+  expect(JSON.parse(stopCommand)).toEqual({ command: "record_stop" });
+  phone.close();
+});
+
 it("keeps the latest ingest sample and ignores a bad frame", async () => {
   const desktop = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
   const inbox = textInbox(desktop);
@@ -150,7 +189,24 @@ it("keeps the latest ingest sample and ignores a bad frame", async () => {
   const both = await readUntil(inbox, (text) => jsonStreamPosition(text, "points/tips") !== null);
   expect(jsonStreamPosition(both, "vrpn/Wand")).toEqual([0.1, 0.2, 0.3]);
   expect(JSON.parse(both).samples).toHaveLength(2);
+
+  desktop.send(JSON.stringify({ version: 1, stream: "vrpn/Wand", forget: true }));
+  const forgotten = await readUntil(inbox, (text) => jsonKind(text) === "scene" && jsonStreamPosition(text, "vrpn/Wand") === null);
+  expect(jsonStreamPosition(forgotten, "points/tips")).toEqual([0, 0, 1]);
   desktop.close();
+});
+
+it("drops the samples a sender published when that sender disconnects", async () => {
+  const watcher = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  const inbox = textInbox(watcher);
+  watcher.send(JSON.stringify({ role: "desktop" }));
+  await readUntil(inbox, (text) => jsonKind(text) === "scene");
+  const sender = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  sender.send(JSON.stringify(wand));
+  await readUntil(inbox, (text) => jsonStreamPosition(text, "vrpn/Wand")?.[0] === 0.4);
+  sender.close();
+  await readUntil(inbox, (text) => jsonKind(text) === "scene" && jsonStreamPosition(text, "vrpn/Wand") === null);
+  watcher.close();
 });
 
 it("forwards a marker cloud to the desktop", async () => {
@@ -162,6 +218,45 @@ it("forwards a marker cloud to the desktop", async () => {
   const received = await readUntil(inbox, (text) => text.includes("\"m1\""));
   expect(JSON.parse(received)).toEqual(markers);
   desktop.close();
+});
+
+it("sends picture look changes to a connected phone and to one that joins later", async () => {
+  const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const phone = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const sockets: WebSocket[] = [desktop, phone];
+  try {
+    const phoneBox = textInbox(phone);
+    desktop.send(JSON.stringify({ role: "desktop" }));
+    phone.send(JSON.stringify({ role: "phone", camera: "look-phone" }));
+    const look = {
+      contrast: 0,
+      opacity: 0.25,
+      debug: false,
+      fixture: false,
+      stream: true,
+      origin: false,
+      bodies: false,
+      axes: false,
+      markers: true,
+      axisM: 0.2,
+      finM: 0.04,
+      markerPx: 9,
+    };
+    desktop.send(JSON.stringify(look));
+    const live = await readUntil(phoneBox, (text) => parseObject(text)?.opacity === 0.25);
+    expect(JSON.parse(live)).toMatchObject(look);
+
+    const late = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+    sockets.push(late);
+    const lateBox = textInbox(late);
+    late.send(JSON.stringify({ role: "phone", camera: "look-phone-late" }));
+    const caught = await readUntil(lateBox, (text) => parseObject(text)?.markerPx === 9);
+    expect(JSON.parse(caught)).toMatchObject(look);
+  } finally {
+    for (const socket of sockets) {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
+    }
+  }
 });
 
 it("drops the first phone when a second tab uses the same camera id", async () => {
@@ -202,6 +297,27 @@ function freePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
+}
+
+async function waitForRecordingCamera(id: string): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const status = await readJson(`http://127.0.0.1:${httpPort}/api/recording`);
+    const cameras = Array.isArray(status.cameras) ? status.cameras : [];
+    if (cameras.some((item) => isRecord(item) && item.id === id)) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`camera ${id} did not appear in /api/recording`);
+}
+
+async function waitForRecordingState(id: string, recording: boolean): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const status = await readJson(`http://127.0.0.1:${httpPort}/api/recording?camera=${encodeURIComponent(id)}`);
+    if (status.camera === id && status.recording === recording) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`camera ${id} did not report recording=${recording}`);
 }
 
 async function waitForOk(url: string): Promise<void> {

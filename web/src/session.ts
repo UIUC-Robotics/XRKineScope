@@ -60,6 +60,7 @@ export type SessionEvent =
   | { type: "undo" }
   | { type: "reset" }
   | { type: "stop" }
+  | { type: "leave" }
   | { type: "saved"; cache: CalibrationCache }
   | { type: "solve-failed"; notice: string };
 
@@ -101,6 +102,8 @@ export function reduceSession(session: Session, event: SessionEvent): Session {
       return onReset(session);
     case "stop":
       return onStop(session);
+    case "leave":
+      return onLeave(session);
     case "saved":
       return onSaved(session, event.cache);
     case "solve-failed":
@@ -187,6 +190,11 @@ function onUndo(session: Session): Session {
 function onReset(session: Session): Session {
   if (session.kind !== "capturing" || session.views.length === 0) return session;
   return { ...session, views: [], notice: null };
+}
+
+function onLeave(session: Session): Session {
+  if (session.kind !== "capturing") return session;
+  return { kind: "ready", cache: session.cache, notice: null };
 }
 
 function onStop(session: Session): Session {

@@ -30,7 +30,7 @@ export function paintDots(rgb: Uint8Array, width: number, height: number, dots: 
   }
 }
 
-type VideoInfo = { width: number; height: number; rate: string; fps: number };
+type VideoInfo = { width: number; height: number; rate: string; fps: number; frames: number };
 
 export async function burnDots(
   input: string,
@@ -60,7 +60,7 @@ function probeVideo(file: string): Promise<VideoInfo | null> {
           "-select_streams",
           "v:0",
           "-show_entries",
-          "stream=width,height,avg_frame_rate:stream_side_data=rotation",
+          "stream=width,height,avg_frame_rate,duration:stream_side_data=rotation",
           "-of",
           "json",
           file,
@@ -103,7 +103,15 @@ function readProbe(text: string): VideoInfo | null {
   const width = turned ? storedHeight : storedWidth;
   const height = turned ? storedWidth : storedHeight;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2 || fps === null) return null;
-  return { width, height, rate, fps };
+  return { width, height, rate, fps, frames: frameCount(stream, fps) };
+}
+
+function frameCount(stream: object, fps: number): number {
+  if (!("duration" in stream)) return 0;
+  const duration = Number(stream.duration);
+  if (!Number.isFinite(duration) || duration <= 0) return 0;
+  const frames = Math.round(duration * fps);
+  return Number.isSafeInteger(frames) && frames > 0 ? frames : 0;
 }
 
 function rotationOf(stream: object): number {
@@ -133,6 +141,7 @@ export async function bakeFrames(
   input: string,
   output: string,
   paint: (frame: Uint8Array, index: number, fps: number, width: number, height: number) => void,
+  onFrame?: (index: number, total: number) => void,
 ): Promise<boolean> {
   const info = await probeVideo(input);
   if (!info) return false;
@@ -140,6 +149,7 @@ export async function bakeFrames(
   if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) return false;
   const ok = await transcode(input, output, info, frameBytes, (frame, index) => {
     paint(frame, index, info.fps, info.width, info.height);
+    onFrame?.(index, info.frames);
   });
   if (!ok) await rm(output, { force: true });
   return ok;

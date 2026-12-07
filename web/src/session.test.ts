@@ -136,6 +136,13 @@ it("returns ready with the same cache when stop has fewer than 4 views", () => {
   expect(session.notice).toBe("Need at least 4 different views. The saved calibration was kept.");
 });
 
+it("drops a checkerboard capture when the camera turns off", () => {
+  const cache = sampleCache();
+  const started = reduceSession(ready(cache), { type: "start", board });
+  expect(reduceSession(started, { type: "leave" })).toEqual(ready(cache));
+  expect(reduceSession(ready(cache), { type: "leave" })).toEqual(ready(cache));
+});
+
 it("enters solving when stop has 4 views", () => {
   const cache = sampleCache();
   const session = reduceSession(captureCount(4, cache), { type: "stop" });

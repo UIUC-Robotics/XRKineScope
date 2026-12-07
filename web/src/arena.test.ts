@@ -31,7 +31,7 @@ const rod: SceneSample = {
   stream: "rod/main",
   source: "lab",
   frame: "mocap_world",
-  kind: "pose_field",
+  kind: "posture",
   positions: [
     [0.1, 0.2, 0.3],
     [0.4, 0.5, 0.6],
@@ -44,7 +44,7 @@ const rod: SceneSample = {
 
 const samples: readonly SceneSample[] = [vrpn, cameraCloud, rod];
 
-const on: ArenaLayers = { origin: true, bodies: true, markers: true, sent: true };
+const on: ArenaLayers = { origin: true, bodies: true, axes: true, markers: true, sent: true };
 
 const originX: ArenaSegment["color"] = [1, 0.353, 0.353, 1];
 
@@ -67,7 +67,7 @@ it("maps a body yaw of 90 degrees about Y onto the stage", () => {
 });
 
 it("draws unlabeled markers in white and a named marker on its body", () => {
-  const drawn = arenaSegments(markers, [], { origin: false, bodies: true, markers: true, sent: false });
+  const drawn = arenaSegments(markers, [], { origin: false, bodies: true, axes: true, markers: true, sent: false });
   const white = drawn.find((segment) => segment.kind === "points" && sameColor(segment.color, [1, 1, 1, 1]));
   const body = drawn.find((segment) => segment.kind === "points" && !sameColor(segment.color, [1, 1, 1, 1]));
   expect(white?.positions).toEqual([0.2, 0.4, 0.6]);
@@ -75,13 +75,16 @@ it("draws unlabeled markers in white and a named marker on its body", () => {
   expect(body?.positions).toEqual([1.5, 2.5, 3.5]);
 });
 
-it("draws a vrpn pose only while rigid bodies are on", () => {
-  const hidden = arenaSegments(markers, samples, { origin: false, bodies: false, markers: false, sent: true });
-  expect(hidden.filter((segment) => startsAt(segment, [2, 0, 0]))).toEqual([]);
-  const shown = arenaSegments([], [vrpn], { origin: false, bodies: true, markers: false, sent: true });
+it("draws rigid body markers and orientation axes on separate switches", () => {
+  const markersOnly = arenaSegments(markers, samples, { origin: false, bodies: true, axes: false, markers: false, sent: true });
+  expect(markersOnly.filter((segment) => startsAt(segment, [2, 0, 0]))).toEqual([]);
+  expect(markersOnly.some((segment) => hasPoint(segment.positions, [1.5, 2.5, 3.5]))).toBe(true);
+  const shown = arenaSegments([], [vrpn], { origin: false, bodies: false, axes: true, markers: false, sent: true });
   const arms = shown.filter((segment) => startsAt(segment, [2, 0, 0]));
   expect(arms.map((segment) => segment.kind)).toEqual(["lines", "lines", "lines"]);
-  expect(arms[0]?.positions).toEqual([2, 0, 0, 2 + 0.3, 0, 0]);
+  expect(arms[0]?.positions).toEqual([2, 0, 0, 2.05, 0, 0]);
+  const longer = arenaSegments([], [vrpn], { origin: false, bodies: false, axes: true, markers: false, sent: true }, 0.6);
+  expect(longer[0]?.positions[3]).toBeCloseTo(2.6);
 });
 
 it("omits a camera-frame point cloud", () => {
@@ -94,7 +97,7 @@ it("joins a longer pose field into line pairs", () => {
     stream: "rod/main",
     source: "lab",
     frame: "mocap_world",
-    kind: "pose_field",
+    kind: "posture",
     positions: [
       [0, 0, 0],
       [1, 0, 0],
@@ -106,13 +109,13 @@ it("joins a longer pose field into line pairs", () => {
       [0, 0, 0, 1],
     ],
   };
-  const drawn = arenaSegments([], [field], { origin: false, bodies: false, markers: false, sent: true });
+  const drawn = arenaSegments([], [field], { origin: false, bodies: false, axes: false, markers: false, sent: true });
   const line = drawn.find((segment) => segment.kind === "lines" && segment.positions.length === 12);
   expect(line?.positions).toEqual([0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0]);
 });
 
 it("draws a pose field centerline through both stations", () => {
-  const drawn = arenaSegments([], [rod], { origin: false, bodies: false, markers: false, sent: true });
+  const drawn = arenaSegments([], [rod], { origin: false, bodies: false, axes: false, markers: false, sent: true });
   const line = drawn.find(
     (segment) =>
       segment.kind === "lines" &&
@@ -125,11 +128,16 @@ it("draws a pose field centerline through both stations", () => {
       segment.positions[5] === 0.6,
   );
   expect(line?.positions).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
-  expect(drawn.find((segment) => segment.kind === "lines" && segment.positions[3] === 0.1 + 0.08)?.positions[0]).toBe(0.1);
+  const dots = drawn.find((segment) => segment.kind === "points" && sameColor(segment.color, [0, 0, 0, 1]));
+  expect(dots?.positions).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+  const longer = arenaSegments([], [rod], { origin: false, bodies: false, axes: false, markers: false, sent: true }, 0.6);
+  expect(longer.find((segment) => segment.kind === "points" && sameColor(segment.color, [0, 0, 0, 1]))?.positions).toEqual([
+    0.1, 0.2, 0.3, 0.4, 0.5, 0.6,
+  ]);
 });
 
 it("draws the origin axis from zero and hides it when the layer is off", () => {
-  const shown = arenaSegments([], [], { origin: true, bodies: false, markers: false, sent: false });
+  const shown = arenaSegments([], [], { origin: true, bodies: false, axes: false, markers: false, sent: false });
   expect(shown.map((segment) => [...segment.positions])).toEqual([
     [0, 0, 0, 0.3, 0, 0],
     [0, 0, 0, 0, 0.3, 0],
@@ -140,12 +148,12 @@ it("draws the origin axis from zero and hides it when the layer is off", () => {
     [0.239, 0.863, 0.518, 1],
     [0.416, 0.718, 1, 1],
   ]);
-  const hidden = arenaSegments(markers, samples, { origin: false, bodies: true, markers: true, sent: true });
+  const hidden = arenaSegments(markers, samples, { origin: false, bodies: true, axes: true, markers: true, sent: true });
   expect(hidden.find((segment) => sameColor(segment.color, originX) && startsAt(segment, [0, 0, 0]) && segment.positions[3] === 0.3)).toBeUndefined();
 });
 
 it("draws nothing when every layer is off", () => {
-  expect(arenaSegments(markers, samples, { origin: false, bodies: false, markers: false, sent: false })).toEqual([]);
+  expect(arenaSegments(markers, samples, { origin: false, bodies: false, axes: false, markers: false, sent: false })).toEqual([]);
 });
 
 function hasPoint(positions: readonly number[], point: readonly [number, number, number]): boolean {

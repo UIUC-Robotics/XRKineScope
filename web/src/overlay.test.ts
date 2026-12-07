@@ -84,5 +84,8 @@ it("rejects a take whose file name leaves the captures folder", () => {
     frames: [{ mediaTime: 0, date: 1 }],
   });
   expect(take?.frameRate).toBe(60);
+  expect(take?.glyphPx).toBe(1);
+  expect(parseTake({ ...take, glyphPx: 0 })).toBeNull();
+  expect(parseTake({ file: "clip-1.mp4", takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f", startedDate: 1, width: 16, height: 16, frameRate: 60, frames: [], glyphPx: 2.5 })?.glyphPx).toBe(2.5);
   expect(take?.frames).toEqual([{ mediaTime: 0, date: 1 }]);
 });

@@ -1,4 +1,7 @@
 export const MIN_ANCHORS = 5;
+export const MAX_TUNE_VIEWS = 30;
+
+const CIRCLE_PX = 12;
 
 export type Vec3 = readonly [number, number, number];
 
@@ -26,20 +29,29 @@ export type Marker = { readonly id: string; readonly position: Vec3 };
 export type Anchor = { readonly pixel: Pixel; readonly marker: Marker };
 
 export type Phase =
-  | { readonly kind: "collecting"; readonly anchors: readonly Anchor[]; readonly pending: Pixel | null; readonly notice: string | null }
-  | { readonly kind: "solved"; readonly anchors: readonly Anchor[]; readonly pose: Rigid; readonly rms: number };
+  | { readonly kind: "collecting"; readonly pixels: readonly Pixel[]; readonly notice: string | null }
+  | { readonly kind: "solved"; readonly pixels: readonly Pixel[]; readonly anchors: readonly Anchor[]; readonly pose: Rigid; readonly rms: number };
 
 export type AnchorEvent =
   | { readonly type: "snap"; readonly pixel: Pixel }
-  | { readonly type: "pick"; readonly marker: Marker }
   | { readonly type: "undo" }
   | { readonly type: "reset" }
-  | { readonly type: "solved"; readonly pose: Rigid; readonly rms: number };
+  | { readonly type: "solved"; readonly anchors: readonly Anchor[]; readonly pose: Rigid; readonly rms: number };
+
+export type MarkerSearch =
+  | { readonly kind: "matched"; readonly anchors: readonly Anchor[]; readonly pose: Rigid; readonly rms: number }
+  | { readonly kind: "ambiguous" }
+  | { readonly kind: "none" };
 
 export type RgbaImage = {
   readonly width: number;
   readonly height: number;
   readonly rgba: Uint8ClampedArray;
+};
+
+export type TuneView = {
+  readonly bodyAt: Rigid;
+  readonly anchors: readonly Anchor[];
 };
 
 export type Extrinsic = {
@@ -50,6 +62,7 @@ export type Extrinsic = {
   readonly savedAt: string;
   readonly body: string | null;
   readonly bodyAt: Rigid | null;
+  readonly views: readonly TuneView[];
 };
 
 export type ExtrinsicFile = {
@@ -62,6 +75,16 @@ export type ExtrinsicFile = {
   readonly body?: string;
   readonly body_rotation?: readonly [number, number, number, number];
   readonly body_translation_m?: readonly [number, number, number];
+  readonly views?: readonly {
+    readonly body_rotation: readonly [number, number, number, number];
+    readonly body_translation_m: readonly [number, number, number];
+    readonly anchors: readonly {
+      readonly u: number;
+      readonly v: number;
+      readonly id: string;
+      readonly position_m: readonly [number, number, number];
+    }[];
+  }[];
 };
 
 export type LensCache = {
@@ -78,8 +101,7 @@ type Param = readonly [number, number, number, number, number, number];
 
 export const initialPhase: Phase = {
   kind: "collecting",
-  anchors: [],
-  pending: null,
+  pixels: [],
   notice: null,
 };
 
@@ -87,14 +109,12 @@ export function reduceAnchors(phase: Phase, event: AnchorEvent): Phase {
   switch (event.type) {
     case "snap":
       return onSnap(phase, event.pixel);
-    case "pick":
-      return onPick(phase, event.marker);
     case "undo":
       return onUndo(phase);
     case "reset":
       return initialPhase;
     case "solved":
-      return onSolved(phase, event.pose, event.rms);
+      return onSolved(phase, event.anchors, event.pose, event.rms);
     default:
       return assertNever(event);
   }
@@ -155,25 +175,302 @@ export function project(lens: Lens, pose: Rigid, world: Vec3): Pixel | null {
 }
 
 const ORIGIN_AXIS_M = 0.3;
+const ORIGIN_RING_M = 0.05;
 
 export function originAxes(
   lens: Lens,
   pose: Rigid,
   place: (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null = project,
-): { readonly origin: Pixel; readonly arrows: readonly { readonly name: "x" | "y" | "z"; readonly tip: Pixel }[] } | null {
+  axisM = ORIGIN_AXIS_M,
+): { readonly origin: Pixel; readonly ring: number; readonly arrows: readonly { readonly name: "x" | "y" | "z"; readonly tip: Pixel }[] } | null {
   const origin = place(lens, pose, [0, 0, 0]);
   if (!origin) return null;
   const tips = [
-    ["x", [ORIGIN_AXIS_M, 0, 0]],
-    ["y", [0, ORIGIN_AXIS_M, 0]],
-    ["z", [0, 0, ORIGIN_AXIS_M]],
+    ["x", [axisM, 0, 0]],
+    ["y", [0, axisM, 0]],
+    ["z", [0, 0, axisM]],
   ] as const;
   const arrows: { name: "x" | "y" | "z"; tip: Pixel }[] = [];
   for (const [name, world] of tips) {
     const tip = place(lens, pose, world);
     if (tip) arrows.push({ name, tip });
   }
-  return { origin, arrows };
+  const facing = rotate(
+    { x: -pose.rotation.x, y: -pose.rotation.y, z: -pose.rotation.z, w: pose.rotation.w },
+    [ORIGIN_RING_M, 0, 0],
+  );
+  const rim = place(lens, pose, facing);
+  const ring = rim ? Math.hypot(rim.u - origin.u, rim.v - origin.v) : 0;
+  return { origin, ring, arrows };
+}
+
+// Motive floor is the XZ plane (y up). Each cell edge is its own segment so a clip behind the camera breaks only that edge.
+export function floorGrid(
+  lens: Lens,
+  pose: Rigid,
+  place: (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null = project,
+  extentM = 2,
+  stepM = 0.5,
+): readonly (readonly Pixel[])[] {
+  if (!(extentM > 0) || !(stepM > 0) || !Number.isFinite(extentM) || !Number.isFinite(stepM)) return [];
+  const lines: Pixel[][] = [];
+  for (let fixed = -extentM; fixed <= extentM + stepM * 0.5; fixed += stepM) {
+    const a = snapGrid(fixed, stepM);
+    for (let along = -extentM; along < extentM - stepM * 0.5; along += stepM) {
+      const b0 = snapGrid(along, stepM);
+      const b1 = snapGrid(along + stepM, stepM);
+      const x0 = place(lens, pose, [b0, 0, a]);
+      const x1 = place(lens, pose, [b1, 0, a]);
+      if (x0 && x1) lines.push([x0, x1]);
+      const z0 = place(lens, pose, [a, 0, b0]);
+      const z1 = place(lens, pose, [a, 0, b1]);
+      if (z0 && z1) lines.push([z0, z1]);
+    }
+  }
+  return lines;
+}
+
+function snapGrid(value: number, step: number): number {
+  return Math.round(value / step) * step;
+}
+
+const CARTESIAN_EXTENT_M = 10;
+const CYLINDER_EXTENT_M = 2;
+const GRID_STEP_M = 1;
+const GRID_SPLIT_M = 0.5;
+const TICK_M = 0.08;
+const LABEL_M = 0.14;
+const DIAG = Math.SQRT1_2;
+
+export type GridPolarity = "positive" | "negative" | "neutral";
+
+export type GridTag = {
+  readonly text: string;
+  readonly tip: Pixel;
+  readonly at: Pixel;
+};
+
+export type GridStroke = {
+  readonly points: readonly Pixel[];
+  readonly polarity: GridPolarity;
+};
+
+export type ReferenceGrid = {
+  readonly lines: readonly GridStroke[];
+  readonly tags: readonly GridTag[];
+};
+
+type PlacePoint = (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null;
+
+const EMPTY_REFERENCE: ReferenceGrid = { lines: [], tags: [] };
+
+type AxisIndex = 0 | 1 | 2;
+
+type LatticePlane = {
+  readonly uAxis: AxisIndex;
+  readonly vAxis: AxisIndex;
+  readonly uMin: number;
+  readonly uMax: number;
+  readonly vMin: number;
+  readonly vMax: number;
+  readonly skipU: number | null;
+  readonly polarity: "positive" | "negative";
+};
+
+function xyNegative(extent: number): LatticePlane {
+  return { uAxis: 0, vAxis: 1, uMin: -extent, uMax: 0, vMin: -extent, vMax: 0, skipU: null, polarity: "negative" };
+}
+
+function xzPositive(extent: number): LatticePlane {
+  return { uAxis: 0, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: null, polarity: "positive" };
+}
+
+function yzPositive(extent: number): LatticePlane {
+  return { uAxis: 1, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: 0, polarity: "positive" };
+}
+
+function floorRingPoint(radius: number, angle: number): Vec3 {
+  return [radius * Math.cos(angle), 0, radius * Math.sin(angle)];
+}
+
+function axisZ(z: number): Vec3 {
+  return [0, 0, z];
+}
+
+function heightY(y: number): Vec3 {
+  return [0, y, 0];
+}
+
+export function cartesianGrid(
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint = project,
+  extentM = CARTESIAN_EXTENT_M,
+  stepM = GRID_STEP_M,
+): ReferenceGrid {
+  if (!gridSpan(extentM, stepM)) return EMPTY_REFERENCE;
+  const lines: GridStroke[] = [];
+  const tags: GridTag[] = [];
+  const split = Math.min(stepM, GRID_SPLIT_M);
+  addLattice(lines, lens, pose, place, xyNegative(extentM), stepM, split);
+  addLattice(lines, lens, pose, place, xzPositive(extentM), stepM, split);
+  addLattice(lines, lens, pose, place, yzPositive(extentM), stepM, split);
+  for (const mark of meterMarks(extentM, stepM)) {
+    const label = Math.round(mark / stepM);
+    addMeterTick(lines, tags, lens, pose, place, [-mark, 0, 0], [DIAG, -DIAG, 0], label, "negative");
+    addMeterTick(lines, tags, lens, pose, place, [mark, 0, 0], [-DIAG, 0, DIAG], label, "positive");
+    addMeterTick(lines, tags, lens, pose, place, [0, -mark, 0], [-DIAG, DIAG, 0], label, "negative");
+    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, -DIAG, DIAG], label, "positive");
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [DIAG, 0, -DIAG], label, "positive");
+  }
+  return { lines, tags };
+}
+
+export function cylinderGrid(
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint = project,
+  extentM = CYLINDER_EXTENT_M,
+  stepM = GRID_STEP_M,
+): ReferenceGrid {
+  if (!gridSpan(extentM, stepM)) return EMPTY_REFERENCE;
+  const lines: GridStroke[] = [];
+  const tags: GridTag[] = [];
+  const split = Math.min(stepM, GRID_SPLIT_M);
+  for (const mark of meterMarks(extentM, stepM)) {
+    const label = Math.round(mark / stepM);
+    addFloorRing(lines, lens, pose, place, mark, split);
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [1, 0, 0], label, "neutral");
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, -mark], [1, 0, 0], label, "neutral");
+    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, 0, 1], label, "neutral");
+  }
+  pushRun(lines, lens, pose, place, axisZ, -extentM, extentM, split, "neutral");
+  pushRun(lines, lens, pose, place, heightY, 0, extentM, split, "neutral");
+  return { lines, tags };
+}
+
+function gridSpan(extent: number, step: number): boolean {
+  return extent > 0 && step > 0 && Number.isFinite(extent) && Number.isFinite(step);
+}
+
+function meterMarks(extent: number, step: number): number[] {
+  const marks: number[] = [];
+  for (let index = 1; index * step <= extent + step * 1e-9; index += 1) marks.push(snapGrid(index * step, step));
+  return marks;
+}
+
+function meterStops(min: number, max: number, step: number): number[] {
+  const first = Math.ceil(min / step - 1e-9);
+  const last = Math.floor(max / step + 1e-9);
+  const stops: number[] = [];
+  for (let index = first; index <= last; index += 1) stops.push(snapGrid(index * step, step));
+  return stops;
+}
+
+function addLattice(
+  lines: GridStroke[],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  plane: LatticePlane,
+  step: number,
+  split: number,
+): void {
+  for (const u of meterStops(plane.uMin, plane.uMax, step)) {
+    if (plane.skipU !== null && Math.abs(u - plane.skipU) <= step * 1e-6) continue;
+    pushRun(
+      lines,
+      lens,
+      pose,
+      place,
+      (v) => planePoint(plane.uAxis, plane.vAxis, u, v),
+      plane.vMin,
+      plane.vMax,
+      split,
+      plane.polarity,
+    );
+  }
+  for (const v of meterStops(plane.vMin, plane.vMax, step)) {
+    pushRun(
+      lines,
+      lens,
+      pose,
+      place,
+      (u) => planePoint(plane.uAxis, plane.vAxis, u, v),
+      plane.uMin,
+      plane.uMax,
+      split,
+      plane.polarity,
+    );
+  }
+}
+
+function addFloorRing(
+  lines: GridStroke[],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  radius: number,
+  chord: number,
+): void {
+  const count = Math.max(16, Math.ceil((2 * Math.PI * radius) / chord));
+  for (let index = 0; index < count; index += 1) {
+    const a0 = (2 * Math.PI * index) / count;
+    const a1 = (2 * Math.PI * (index + 1)) / count;
+    const start = place(lens, pose, floorRingPoint(radius, a0));
+    const end = place(lens, pose, floorRingPoint(radius, a1));
+    if (start && end) lines.push({ points: [start, end], polarity: "neutral" });
+  }
+}
+
+function addMeterTick(
+  lines: GridStroke[],
+  tags: GridTag[],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  at: Vec3,
+  dir: Vec3,
+  meters: number,
+  polarity: GridPolarity,
+): void {
+  const tip = place(lens, pose, at);
+  const head = place(lens, pose, move(at, dir, TICK_M));
+  const textAt = place(lens, pose, move(at, dir, LABEL_M));
+  if (tip && head) lines.push({ points: [tip, head], polarity });
+  if (tip && textAt) tags.push({ text: String(meters), tip, at: textAt });
+}
+
+function pushRun(
+  lines: GridStroke[],
+  lens: Lens,
+  pose: Rigid,
+  place: PlacePoint,
+  at: (t: number) => Vec3,
+  from: number,
+  to: number,
+  split: number,
+  polarity: GridPolarity,
+): void {
+  const span = to - from;
+  const count = Math.max(1, Math.round(Math.abs(span) / split));
+  const piece = span / count;
+  for (let index = 0; index < count; index += 1) {
+    const start = place(lens, pose, at(from + piece * index));
+    const end = place(lens, pose, at(from + piece * (index + 1)));
+    if (start && end) lines.push({ points: [start, end], polarity });
+  }
+}
+
+function planePoint(uAxis: AxisIndex, vAxis: AxisIndex, u: number, v: number): Vec3 {
+  const point: [number, number, number] = [0, 0, 0];
+  point[uAxis] = u;
+  point[vAxis] = v;
+  return point;
+}
+
+function move(at: Vec3, dir: Vec3, distance: number): Vec3 {
+  return [at[0] + dir[0] * distance, at[1] + dir[1] * distance, at[2] + dir[2] * distance];
 }
 
 // OpenCV forward distortion, for drawing on the camera image. `project` stays pinhole for an undistorted frame.
@@ -218,6 +515,130 @@ export function pairOffset(
     if (!hit) return { id: anchor.marker.id, pixels: null };
     return { id: anchor.marker.id, pixels: Math.hypot(hit.u - anchor.pixel.u, hit.v - anchor.pixel.v) };
   });
+}
+
+// Drop the worst circle and fit again until the rest land inside the uncertainty. At least five have to remain.
+export function settleAnchors(
+  lens: Lens,
+  anchors: readonly Anchor[],
+): { pose: Rigid; rms: number; anchors: readonly Anchor[] } | null {
+  let current = anchors.slice();
+  let fit = solveCameraPose(lens, current);
+  if (!fit) return null;
+  while (fit.rms > FIT_UNCERTAINTY_PX && current.length > MIN_ANCHORS) {
+    const worstAt = worstAnchor(lens, fit.pose, current);
+    if (worstAt < 0) break;
+    current = current.filter((_, index) => index !== worstAt);
+    const next = solveCameraPose(lens, current);
+    if (!next) return null;
+    fit = next;
+  }
+  if (fit.rms > FIT_UNCERTAINTY_PX) return null;
+  return { pose: fit.pose, rms: fit.rms, anchors: current };
+}
+
+function worstAnchor(lens: Lens, pose: Rigid, anchors: readonly Anchor[]): number {
+  const offsets = pairOffset(lens, pose, anchors);
+  let worst = FIT_UNCERTAINTY_PX;
+  let worstAt = -1;
+  for (let index = 0; index < offsets.length; index += 1) {
+    const pixels = offsets[index]?.pixels ?? Number.POSITIVE_INFINITY;
+    if (pixels > worst) {
+      worst = pixels;
+      worstAt = index;
+    }
+  }
+  return worstAt;
+}
+
+const DEPTH_NEAR_M = 0.05;
+const DEPTH_FAR_M = 12;
+const DEPTH_CAP_M = 40;
+const CHORD_MARGIN_M = 0.015;
+const DEPTH_FIT = 1e-12;
+const DEPTH_CLUSTER_M = 0.02;
+const SEED_MISS_PX = 3;
+const ASSIGN_MISS_PX = 30;
+export const FIT_UNCERTAINTY_PX = 12;
+const AMBIGUOUS_GAP_PX = 2;
+
+type ScoredMatch = {
+  readonly rms: number;
+  readonly pose: Rigid;
+  readonly anchors: readonly Anchor[];
+};
+
+export function searchMarkers(lens: Lens, pixels: readonly Pixel[], markers: readonly Marker[]): MarkerSearch {
+  if (pixels.length < MIN_ANCHORS || markers.length < MIN_ANCHORS) return { kind: "none" };
+  if (!finiteLens(lens) || !pixelsAreFinite(pixels) || !markersAreFinite(markers)) return { kind: "none" };
+  const rays: Vec3[] = [];
+  for (const pixel of pixels) {
+    const ray = pixelRay(lens, pixel);
+    if (!ray) return { kind: "none" };
+    rays.push(ray);
+  }
+  const seed = widestTriplet(rays);
+  if (!seed) return { kind: "none" };
+  const ray0 = rays[seed[0]];
+  const ray1 = rays[seed[1]];
+  const ray2 = rays[seed[2]];
+  if (!ray0 || !ray1 || !ray2) return { kind: "none" };
+  const seedRays: readonly [Vec3, Vec3, Vec3] = [ray0, ray1, ray2];
+  const band01 = chordRange(ray0, ray1);
+  const band02 = chordRange(ray0, ray2);
+  const band12 = chordRange(ray1, ray2);
+  const distances = markerDistances(markers);
+  let best: ScoredMatch | null = null;
+  let rival: ScoredMatch | null = null;
+  for (let first = 0; first < markers.length; first += 1) {
+    for (let second = 0; second < markers.length; second += 1) {
+      if (second === first) continue;
+      const d01 = distances[first]?.[second];
+      if (d01 === undefined || d01 < band01[0] || d01 > band01[1]) continue;
+      for (let third = 0; third < markers.length; third += 1) {
+        if (third === first || third === second) continue;
+        const d02 = distances[first]?.[third];
+        const d12 = distances[second]?.[third];
+        if (d02 === undefined || d12 === undefined) continue;
+        if (d02 < band02[0] || d02 > band02[1] || d12 < band12[0] || d12 > band12[1]) continue;
+        const markerA = markers[first];
+        const markerB = markers[second];
+        const markerC = markers[third];
+        if (!markerA || !markerB || !markerC) continue;
+        const world: readonly [Vec3, Vec3, Vec3] = [markerA.position, markerB.position, markerC.position];
+        for (const depths of solveDepths(seedRays, d01, d02, d12)) {
+          const camera: readonly [Vec3, Vec3, Vec3] = [
+            scale3(ray0, depths[0]),
+            scale3(ray1, depths[1]),
+            scale3(ray2, depths[2]),
+          ];
+          const pose = alignTriplet(world, camera);
+          if (!pose) continue;
+          const seedPixels = pixelTriple(pixels, seed);
+          if (!seedPixels || !seedsLand(lens, pose, world, seedPixels)) continue;
+          const anchors = assignRest(lens, pose, pixels, markers, seed, [first, second, third]);
+          if (!anchors) continue;
+          const rms = assignmentRms(lens, pose, anchors);
+          if (rms === null) continue;
+          const next = rememberMatch(best, rival, { rms, pose, anchors });
+          best = next.best;
+          rival = next.rival;
+        }
+      }
+    }
+  }
+  if (!best) return { kind: "none" };
+  if (
+    rival &&
+    best.anchors.length === rival.anchors.length &&
+    best.rms <= FIT_UNCERTAINTY_PX &&
+    rival.rms <= FIT_UNCERTAINTY_PX &&
+    !sameMarkerIds(best.anchors, rival.anchors) &&
+    rival.rms - best.rms < AMBIGUOUS_GAP_PX
+  ) {
+    return { kind: "ambiguous" };
+  }
+  return { kind: "matched", anchors: best.anchors, pose: best.pose, rms: best.rms };
 }
 
 export function scaledLens(cache: LensCache, frameWidth: number, frameHeight: number): Lens {
@@ -288,6 +709,8 @@ export function parseExtrinsic(value: unknown): Extrinsic | null {
   if (body === undefined) return null;
   const bodyAt = readBodyAt(value);
   if (bodyAt === undefined || (bodyAt !== null && body === null)) return null;
+  const views = readViews(value, body);
+  if (views === null) return null;
   const norm = Math.hypot(qx, qy, qz, qw);
   if (norm === 0) return null;
   return {
@@ -301,6 +724,7 @@ export function parseExtrinsic(value: unknown): Extrinsic | null {
     savedAt: value.savedAt,
     body,
     bodyAt,
+    views,
   };
 }
 
@@ -312,6 +736,7 @@ export function serializeExtrinsic(
   savedAt: string,
   body: string | null,
   bodyAt: Rigid | null = null,
+  views: readonly TuneView[] = [],
 ): ExtrinsicFile {
   const rotation: ExtrinsicFile["rotation"] = [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w];
   const translation_m: ExtrinsicFile["translation_m"] = [pose.translation[0], pose.translation[1], pose.translation[2]];
@@ -329,7 +754,9 @@ export function serializeExtrinsic(
     bodyAt.translation[1],
     bodyAt.translation[2],
   ];
-  return { ...file, body, body_rotation, body_translation_m };
+  const saved = { ...file, body, body_rotation, body_translation_m };
+  if (views.length === 0) return saved;
+  return { ...saved, views: writeViews(views) };
 }
 
 function bodyName(value: unknown): string | null | undefined {
@@ -359,38 +786,628 @@ function readBodyAt(value: Record<string, unknown>): Rigid | null | undefined {
   };
 }
 
-function onSnap(phase: Phase, pixel: Pixel): Phase {
-  if (phase.kind !== "collecting") return phase;
-  return { ...phase, pending: { u: pixel.u, v: pixel.v }, notice: null };
+function writeViews(views: readonly TuneView[]): NonNullable<ExtrinsicFile["views"]> {
+  return views.map((view) => ({
+    body_rotation: [view.bodyAt.rotation.x, view.bodyAt.rotation.y, view.bodyAt.rotation.z, view.bodyAt.rotation.w],
+    body_translation_m: [view.bodyAt.translation[0], view.bodyAt.translation[1], view.bodyAt.translation[2]],
+    anchors: view.anchors.map((anchor) => ({
+      u: anchor.pixel.u,
+      v: anchor.pixel.v,
+      id: anchor.marker.id,
+      position_m: [anchor.marker.position[0], anchor.marker.position[1], anchor.marker.position[2]] as const,
+    })),
+  }));
 }
 
-function onPick(phase: Phase, marker: Marker): Phase {
-  if (phase.kind !== "collecting") return phase;
-  if (phase.pending === null) return { ...phase, notice: "Click the marker in the picture first." };
-  if (phase.anchors.some((anchor) => anchor.marker.id === marker.id)) {
-    return { ...phase, notice: "That marker is already paired." };
+function readViews(value: Record<string, unknown>, body: string | null): readonly TuneView[] | null {
+  if (value.views === undefined) return [];
+  if (!Array.isArray(value.views) || value.views.length > MAX_TUNE_VIEWS) return null;
+  if (value.views.length === 0) return [];
+  if (!body) return null;
+  const views: TuneView[] = [];
+  for (const item of value.views) {
+    const view = readTuneView(item);
+    if (!view) return null;
+    views.push(view);
   }
-  const position: Vec3 = [marker.position[0], marker.position[1], marker.position[2]];
-  return {
-    kind: "collecting",
-    anchors: [...phase.anchors, { pixel: { u: phase.pending.u, v: phase.pending.v }, marker: { id: marker.id, position } }],
-    pending: null,
-    notice: null,
-  };
+  return views;
+}
+
+function readTuneView(value: unknown): TuneView | null {
+  if (!isRecord(value) || !Array.isArray(value.anchors) || value.anchors.length < MIN_ANCHORS || value.anchors.length > 100) {
+    return null;
+  }
+  const bodyAt = readBodyAt({ body_rotation: value.body_rotation, body_translation_m: value.body_translation_m });
+  if (!bodyAt) return null;
+  const anchors: Anchor[] = [];
+  const seen = new Set<string>();
+  for (const item of value.anchors) {
+    if (!isRecord(item) || typeof item.id !== "string" || item.id.length < 1 || item.id.length > 128) return null;
+    if (seen.has(item.id)) return null;
+    seen.add(item.id);
+    const u = finite(item.u);
+    const v = finite(item.v);
+    const position = vec3(item.position_m);
+    if (u === null || v === null || !position) return null;
+    anchors.push({ pixel: { u, v }, marker: { id: item.id, position } });
+  }
+  return { bodyAt, anchors };
+}
+
+function onSnap(phase: Phase, pixel: Pixel): Phase {
+  if (phase.kind !== "collecting") return phase;
+  const next = { u: pixel.u, v: pixel.v };
+  let nearest = -1;
+  let nearestDistance = CIRCLE_PX;
+  for (let index = 0; index < phase.pixels.length; index += 1) {
+    const existing = phase.pixels[index];
+    if (!existing) continue;
+    const distance = Math.hypot(existing.u - next.u, existing.v - next.v);
+    if (distance <= CIRCLE_PX && (nearest < 0 || distance < nearestDistance)) {
+      nearest = index;
+      nearestDistance = distance;
+    }
+  }
+  if (nearest >= 0) {
+    return { kind: "collecting", pixels: phase.pixels.filter((_, index) => index !== nearest), notice: null };
+  }
+  return { kind: "collecting", pixels: [...phase.pixels, next], notice: null };
 }
 
 function onUndo(phase: Phase): Phase {
   if (phase.kind === "solved") {
-    return { kind: "collecting", anchors: phase.anchors.slice(0, -1), pending: null, notice: null };
+    return { kind: "collecting", pixels: phase.pixels.slice(0, -1), notice: null };
   }
-  if (phase.pending !== null) return { ...phase, pending: null, notice: null };
-  if (phase.anchors.length === 0) return phase;
-  return { ...phase, anchors: phase.anchors.slice(0, -1), notice: null };
+  if (phase.pixels.length === 0) return phase;
+  return { kind: "collecting", pixels: phase.pixels.slice(0, -1), notice: null };
 }
 
-function onSolved(phase: Phase, pose: Rigid, rms: number): Phase {
-  if (phase.kind !== "collecting" || phase.anchors.length < MIN_ANCHORS || phase.pending !== null) return phase;
-  return { kind: "solved", anchors: phase.anchors, pose, rms };
+function onSolved(phase: Phase, anchors: readonly Anchor[], pose: Rigid, rms: number): Phase {
+  if (phase.kind !== "collecting" || phase.pixels.length < MIN_ANCHORS) return phase;
+  return { kind: "solved", pixels: phase.pixels, anchors, pose, rms };
+}
+
+function betterMatch(row: ScoredMatch, other: ScoredMatch): boolean {
+  if (row.anchors.length !== other.anchors.length) return row.anchors.length > other.anchors.length;
+  return row.rms < other.rms;
+}
+
+function rememberMatch(
+  best: ScoredMatch | null,
+  rival: ScoredMatch | null,
+  row: ScoredMatch,
+): { best: ScoredMatch; rival: ScoredMatch | null } {
+  if (!best || betterMatch(row, best)) {
+    const nextRival =
+      best && best.anchors.length === row.anchors.length && !sameMarkerIds(best.anchors, row.anchors) ? best : null;
+    return { best: row, rival: nextRival };
+  }
+  if (row.anchors.length !== best.anchors.length || sameMarkerIds(row.anchors, best.anchors)) return { best, rival };
+  if (!rival || row.rms < rival.rms) return { best, rival: row };
+  return { best, rival };
+}
+
+function sameMarkerIds(left: readonly Anchor[], right: readonly Anchor[]): boolean {
+  const ids = new Set(left.map((anchor) => anchor.marker.id));
+  if (ids.size !== new Set(right.map((anchor) => anchor.marker.id)).size) return false;
+  for (const anchor of right) {
+    if (!ids.has(anchor.marker.id)) return false;
+  }
+  return true;
+}
+
+function pixelRay(lens: Lens, pixel: Pixel): Vec3 | null {
+  return unit3([(pixel.u - lens.cx) / lens.fx, (pixel.v - lens.cy) / lens.fy, 1]);
+}
+
+function widestTriplet(rays: readonly Vec3[]): readonly [number, number, number] | null {
+  let best: readonly [number, number, number] | null = null;
+  let score = -1;
+  for (let i = 0; i < rays.length; i += 1) {
+    const rayI = rays[i];
+    if (!rayI) return null;
+    for (let j = i + 1; j < rays.length; j += 1) {
+      const rayJ = rays[j];
+      if (!rayJ) return null;
+      const ij = angleBetween(rayI, rayJ);
+      for (let k = j + 1; k < rays.length; k += 1) {
+        const rayK = rays[k];
+        if (!rayK) return null;
+        const sum = ij + angleBetween(rayJ, rayK) + angleBetween(rayK, rayI);
+        if (sum > score) {
+          score = sum;
+          best = [i, j, k];
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function chordRange(rayA: Vec3, rayB: Vec3): readonly [number, number] {
+  const cosine = Math.min(1, Math.max(-1, dot3(rayA, rayB)));
+  const edge = (fixed: number) => {
+    const vertex = Math.min(DEPTH_FAR_M, Math.max(DEPTH_NEAR_M, fixed * cosine));
+    let min = Number.POSITIVE_INFINITY;
+    for (const other of [DEPTH_NEAR_M, DEPTH_FAR_M, vertex]) {
+      const value = fixed * fixed + other * other - 2 * fixed * other * cosine;
+      if (value < min) min = value;
+    }
+    return min;
+  };
+  let max = 0;
+  for (const left of [DEPTH_NEAR_M, DEPTH_FAR_M]) {
+    for (const right of [DEPTH_NEAR_M, DEPTH_FAR_M]) {
+      const value = left * left + right * right - 2 * left * right * cosine;
+      if (value > max) max = value;
+    }
+  }
+  const low = Math.sqrt(Math.max(0, Math.min(edge(DEPTH_NEAR_M), edge(DEPTH_FAR_M)))) - CHORD_MARGIN_M;
+  const high = Math.sqrt(max) + CHORD_MARGIN_M;
+  return [low, high];
+}
+
+function solveDepths(
+  rays: readonly [Vec3, Vec3, Vec3],
+  d01: number,
+  d02: number,
+  d12: number,
+): readonly (readonly [number, number, number])[] {
+  const c01 = dot3(rays[0], rays[1]);
+  const c02 = dot3(rays[0], rays[2]);
+  const c12 = dot3(rays[1], rays[2]);
+  const chord = (distance: number, cosine: number) => {
+    const sine = Math.sqrt(Math.max(1e-12, (1 - cosine) / 2));
+    return distance / (2 * sine);
+  };
+  const z01 = chord(d01, c01);
+  const z02 = chord(d02, c02);
+  const z12 = chord(d12, c12);
+  const base: readonly [number, number, number] = [(z01 + z02) / 2, (z01 + z12) / 2, (z02 + z12) / 2];
+  const seeds: (readonly [number, number, number])[] = [];
+  for (const scaleOf of [0.6, 1, 1.6]) {
+    seeds.push([base[0] * scaleOf, base[1] * scaleOf, base[2] * scaleOf]);
+  }
+  seeds.push([base[0] * 0.7, base[1] * 1.3, base[2]]);
+  seeds.push([base[0] * 1.4, base[1] * 0.6, base[2] * 1.1]);
+  const found: (readonly [number, number, number])[] = [];
+  for (const seed of seeds) {
+    const solved = newtonDepths(seed, c01, c02, c12, d01, d02, d12);
+    if (!solved) continue;
+    const clustered = found.some(
+      (prev) => Math.abs(prev[0] - solved[0]) + Math.abs(prev[1] - solved[1]) + Math.abs(prev[2] - solved[2]) < DEPTH_CLUSTER_M,
+    );
+    if (clustered) continue;
+    found.push(solved);
+  }
+  return found;
+}
+
+function newtonDepths(
+  start: readonly [number, number, number],
+  c01: number,
+  c02: number,
+  c12: number,
+  d01: number,
+  d02: number,
+  d12: number,
+): readonly [number, number, number] | null {
+  let x = start[0];
+  let y = start[1];
+  let z = start[2];
+  const d01s = d01 * d01;
+  const d02s = d02 * d02;
+  const d12s = d12 * d12;
+  for (let iter = 0; iter < 10; iter += 1) {
+    const r0 = x * x + y * y - 2 * x * y * c01 - d01s;
+    const r1 = x * x + z * z - 2 * x * z * c02 - d02s;
+    const r2 = y * y + z * z - 2 * y * z * c12 - d12s;
+    const cost = r0 * r0 + r1 * r1 + r2 * r2;
+    if (cost < 1e-16) break;
+    const step = solve3(
+      [
+        [2 * x - 2 * y * c01, 2 * y - 2 * x * c01, 0],
+        [2 * x - 2 * z * c02, 0, 2 * z - 2 * x * c02],
+        [0, 2 * y - 2 * z * c12, 2 * z - 2 * y * c12],
+      ],
+      [-r0, -r1, -r2],
+    );
+    if (!step) return null;
+    if (Math.hypot(step[0], step[1], step[2]) < 1e-12) break;
+    let scale = 1;
+    let improved = false;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const nx = x + step[0] * scale;
+      const ny = y + step[1] * scale;
+      const nz = z + step[2] * scale;
+      if (nx < DEPTH_NEAR_M || ny < DEPTH_NEAR_M || nz < DEPTH_NEAR_M) {
+        scale *= 0.5;
+        continue;
+      }
+      const e0 = nx * nx + ny * ny - 2 * nx * ny * c01 - d01s;
+      const e1 = nx * nx + nz * nz - 2 * nx * nz * c02 - d02s;
+      const e2 = ny * ny + nz * nz - 2 * ny * nz * c12 - d12s;
+      if (e0 * e0 + e1 * e1 + e2 * e2 < cost) {
+        x = nx;
+        y = ny;
+        z = nz;
+        improved = true;
+        break;
+      }
+      scale *= 0.5;
+    }
+    if (!improved) break;
+  }
+  const e0 = x * x + y * y - 2 * x * y * c01 - d01s;
+  const e1 = x * x + z * z - 2 * x * z * c02 - d02s;
+  const e2 = y * y + z * z - 2 * y * z * c12 - d12s;
+  if (e0 * e0 + e1 * e1 + e2 * e2 > DEPTH_FIT) return null;
+  if (x < DEPTH_NEAR_M || y < DEPTH_NEAR_M || z < DEPTH_NEAR_M || x > DEPTH_CAP_M || y > DEPTH_CAP_M || z > DEPTH_CAP_M) {
+    return null;
+  }
+  return [x, y, z];
+}
+
+function solve3(
+  matrix: readonly [
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+  ],
+  rhs: readonly [number, number, number],
+): readonly [number, number, number] | null {
+  const rows = [
+    [matrix[0][0], matrix[0][1], matrix[0][2], rhs[0]],
+    [matrix[1][0], matrix[1][1], matrix[1][2], rhs[1]],
+    [matrix[2][0], matrix[2][1], matrix[2][2], rhs[2]],
+  ];
+  for (let col = 0; col < 3; col += 1) {
+    let pivot = col;
+    let best = Math.abs(rows[col]?.[col] ?? 0);
+    for (let row = col + 1; row < 3; row += 1) {
+      const value = Math.abs(rows[row]?.[col] ?? 0);
+      if (value > best) {
+        best = value;
+        pivot = row;
+      }
+    }
+    if (!(best > 1e-14)) return null;
+    const current = rows[col];
+    const swapped = rows[pivot];
+    if (!current || !swapped) return null;
+    rows[col] = swapped;
+    rows[pivot] = current;
+    const diag = swapped[col];
+    if (diag === undefined || diag === 0) return null;
+    for (let k = col; k < 4; k += 1) {
+      const value = swapped[k];
+      if (value === undefined) return null;
+      swapped[k] = value / diag;
+    }
+    for (let row = 0; row < 3; row += 1) {
+      if (row === col) continue;
+      const line = rows[row];
+      if (!line) return null;
+      const factor = line[col];
+      if (factor === undefined) return null;
+      for (let k = col; k < 4; k += 1) {
+        const left = line[k];
+        const fromPivot = swapped[k];
+        if (left === undefined || fromPivot === undefined) return null;
+        line[k] = left - factor * fromPivot;
+      }
+    }
+  }
+  const x = rows[0]?.[3];
+  const y = rows[1]?.[3];
+  const z = rows[2]?.[3];
+  if (x === undefined || y === undefined || z === undefined) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  return [x, y, z];
+}
+
+function alignTriplet(world: readonly [Vec3, Vec3, Vec3], camera: readonly [Vec3, Vec3, Vec3]): Rigid | null {
+  const matrix = frameAlign(
+    sub3(world[1], world[0]),
+    sub3(world[2], world[0]),
+    sub3(camera[1], camera[0]),
+    sub3(camera[2], camera[0]),
+  );
+  if (!matrix) return null;
+  const rotation = matToQuat(matrix);
+  if (!rotation) return null;
+  const rotated = applyMatrix(matrix, world[0]);
+  if (!rotated) return null;
+  const translation: Vec3 = [camera[0][0] - rotated[0], camera[0][1] - rotated[1], camera[0][2] - rotated[2]];
+  if (!finiteVec(translation)) return null;
+  return { rotation, translation };
+}
+
+function frameAlign(w0: Vec3, w1: Vec3, c0: Vec3, c1: Vec3): number[][] | null {
+  const wx = unit3(w0);
+  const cx = unit3(c0);
+  if (!wx || !cx) return null;
+  const wy = unit3(cross3(w0, w1));
+  const cy = unit3(cross3(c0, c1));
+  if (!wy || !cy) return null;
+  const wz = cross3(wy, wx);
+  const cz = cross3(cy, cx);
+  if (!finiteVec(wz) || !finiteVec(cz)) return null;
+  const world = [wx, wy, wz];
+  const camera = [cx, cy, cz];
+  const rotation: number[][] = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  for (let row = 0; row < 3; row += 1) {
+    const line = rotation[row];
+    const worldX = world[0];
+    const worldY = world[1];
+    const worldZ = world[2];
+    const cameraX = camera[0];
+    const cameraY = camera[1];
+    const cameraZ = camera[2];
+    if (!line || !worldX || !worldY || !worldZ || !cameraX || !cameraY || !cameraZ) return null;
+    for (let col = 0; col < 3; col += 1) {
+      const wxCol = worldX[col];
+      const wyCol = worldY[col];
+      const wzCol = worldZ[col];
+      const cxRow = cameraX[row];
+      const cyRow = cameraY[row];
+      const czRow = cameraZ[row];
+      if (
+        wxCol === undefined ||
+        wyCol === undefined ||
+        wzCol === undefined ||
+        cxRow === undefined ||
+        cyRow === undefined ||
+        czRow === undefined
+      ) {
+        return null;
+      }
+      const value = cxRow * wxCol + cyRow * wyCol + czRow * wzCol;
+      if (!Number.isFinite(value)) return null;
+      line[col] = value;
+    }
+  }
+  return rotation;
+}
+
+function matToQuat(rotation: readonly (readonly number[])[]): Quaternion | null {
+  const r00 = rotation[0]?.[0];
+  const r01 = rotation[0]?.[1];
+  const r02 = rotation[0]?.[2];
+  const r10 = rotation[1]?.[0];
+  const r11 = rotation[1]?.[1];
+  const r12 = rotation[1]?.[2];
+  const r20 = rotation[2]?.[0];
+  const r21 = rotation[2]?.[1];
+  const r22 = rotation[2]?.[2];
+  if (
+    r00 === undefined ||
+    r01 === undefined ||
+    r02 === undefined ||
+    r10 === undefined ||
+    r11 === undefined ||
+    r12 === undefined ||
+    r20 === undefined ||
+    r21 === undefined ||
+    r22 === undefined
+  ) {
+    return null;
+  }
+  const trace = r00 + r11 + r22;
+  let x: number;
+  let y: number;
+  let z: number;
+  let w: number;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1) * 2;
+    if (!(s > 0)) return null;
+    w = 0.25 * s;
+    x = (r21 - r12) / s;
+    y = (r02 - r20) / s;
+    z = (r10 - r01) / s;
+  } else if (r00 > r11 && r00 > r22) {
+    const s = Math.sqrt(1 + r00 - r11 - r22) * 2;
+    if (!(s > 0)) return null;
+    w = (r21 - r12) / s;
+    x = 0.25 * s;
+    y = (r01 + r10) / s;
+    z = (r02 + r20) / s;
+  } else if (r11 > r22) {
+    const s = Math.sqrt(1 + r11 - r00 - r22) * 2;
+    if (!(s > 0)) return null;
+    w = (r02 - r20) / s;
+    x = (r01 + r10) / s;
+    y = 0.25 * s;
+    z = (r12 + r21) / s;
+  } else {
+    const s = Math.sqrt(1 + r22 - r00 - r11) * 2;
+    if (!(s > 0)) return null;
+    w = (r10 - r01) / s;
+    x = (r02 + r20) / s;
+    y = (r12 + r21) / s;
+    z = 0.25 * s;
+  }
+  if (![x, y, z, w].every(Number.isFinite)) return null;
+  const norm = Math.hypot(x, y, z, w);
+  if (!(norm > 0)) return null;
+  return { x: x / norm, y: y / norm, z: z / norm, w: w / norm };
+}
+
+function seedsLand(
+  lens: Lens,
+  pose: Rigid,
+  world: readonly [Vec3, Vec3, Vec3],
+  pixels: readonly [Pixel, Pixel, Pixel],
+): boolean {
+  for (let index = 0; index < 3; index += 1) {
+    const point = world[index];
+    const pixel = pixels[index];
+    if (!point || !pixel) return false;
+    const hit = project(lens, pose, point);
+    if (!hit) return false;
+    if (Math.hypot(hit.u - pixel.u, hit.v - pixel.v) > SEED_MISS_PX) return false;
+  }
+  return true;
+}
+
+function assignRest(
+  lens: Lens,
+  pose: Rigid,
+  pixels: readonly Pixel[],
+  markers: readonly Marker[],
+  seed: readonly [number, number, number],
+  markerIndex: readonly [number, number, number],
+): Anchor[] | null {
+  const used = new Set<number>(markerIndex);
+  const anchors: Anchor[] = [];
+  for (let index = 0; index < pixels.length; index += 1) {
+    const pixel = pixels[index];
+    if (!pixel) return null;
+    const chosen = seedMarker(index, seed, markerIndex) ?? nearestUnused(lens, pose, pixel, markers, used);
+    if (chosen === null) continue;
+    const marker = markers[chosen];
+    if (!marker) return null;
+    used.add(chosen);
+    anchors.push(placedAnchor(pixel, marker));
+  }
+  return anchors.length >= MIN_ANCHORS ? anchors : null;
+}
+
+function seedMarker(
+  index: number,
+  seed: readonly [number, number, number],
+  markerIndex: readonly [number, number, number],
+): number | null {
+  if (index === seed[0]) return markerIndex[0];
+  if (index === seed[1]) return markerIndex[1];
+  if (index === seed[2]) return markerIndex[2];
+  return null;
+}
+
+function nearestUnused(
+  lens: Lens,
+  pose: Rigid,
+  pixel: Pixel,
+  markers: readonly Marker[],
+  used: ReadonlySet<number>,
+): number | null {
+  let nearest: number | null = null;
+  let best = ASSIGN_MISS_PX;
+  for (let index = 0; index < markers.length; index += 1) {
+    if (used.has(index)) continue;
+    const marker = markers[index];
+    if (!marker) continue;
+    const hit = project(lens, pose, marker.position);
+    if (!hit) continue;
+    const miss = Math.hypot(hit.u - pixel.u, hit.v - pixel.v);
+    if (miss <= ASSIGN_MISS_PX && (nearest === null || miss < best)) {
+      best = miss;
+      nearest = index;
+    }
+  }
+  return nearest;
+}
+
+function assignmentRms(lens: Lens, pose: Rigid, anchors: readonly Anchor[]): number | null {
+  if (!(anchors.length > 0)) return null;
+  let sum = 0;
+  for (const anchor of anchors) {
+    const hit = project(lens, pose, anchor.marker.position);
+    if (!hit) return null;
+    const du = hit.u - anchor.pixel.u;
+    const dv = hit.v - anchor.pixel.v;
+    sum += du * du + dv * dv;
+  }
+  const rms = Math.sqrt(sum / anchors.length);
+  if (!Number.isFinite(rms)) return null;
+  return rms;
+}
+
+function placedAnchor(pixel: Pixel, marker: Marker): Anchor {
+  const position: Vec3 = [marker.position[0], marker.position[1], marker.position[2]];
+  return { pixel: { u: pixel.u, v: pixel.v }, marker: { id: marker.id, position } };
+}
+
+function pixelTriple(pixels: readonly Pixel[], seed: readonly [number, number, number]): readonly [Pixel, Pixel, Pixel] | null {
+  const first = pixels[seed[0]];
+  const second = pixels[seed[1]];
+  const third = pixels[seed[2]];
+  if (!first || !second || !third) return null;
+  return [first, second, third];
+}
+
+function markerDistances(markers: readonly Marker[]): number[][] {
+  const distances: number[][] = [];
+  for (const left of markers) {
+    const row: number[] = [];
+    for (const right of markers) {
+      row.push(
+        Math.hypot(
+          left.position[0] - right.position[0],
+          left.position[1] - right.position[1],
+          left.position[2] - right.position[2],
+        ),
+      );
+    }
+    distances.push(row);
+  }
+  return distances;
+}
+
+function pixelsAreFinite(pixels: readonly Pixel[]): boolean {
+  for (const pixel of pixels) {
+    if (!Number.isFinite(pixel.u) || !Number.isFinite(pixel.v)) return false;
+  }
+  return true;
+}
+
+function markersAreFinite(markers: readonly Marker[]): boolean {
+  for (const marker of markers) {
+    if (!finiteVec(marker.position)) return false;
+  }
+  return true;
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function sub3(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function scale3(a: Vec3, factor: number): Vec3 {
+  return [a[0] * factor, a[1] * factor, a[2] * factor];
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function unit3(value: Vec3): Vec3 | null {
+  const length = Math.hypot(value[0], value[1], value[2]);
+  if (!(length > 0) || !Number.isFinite(length)) return null;
+  return [value[0] / length, value[1] / length, value[2] / length];
+}
+
+function angleBetween(a: Vec3, b: Vec3): number {
+  return Math.acos(Math.min(1, Math.max(-1, dot3(a, b))));
+}
+
+function applyMatrix(matrix: readonly (readonly number[])[], value: Vec3): Vec3 | null {
+  const row0 = matrix[0];
+  const row1 = matrix[1];
+  const row2 = matrix[2];
+  if (!row0 || !row1 || !row2) return null;
+  const x = (row0[0] ?? Number.NaN) * value[0] + (row0[1] ?? Number.NaN) * value[1] + (row0[2] ?? Number.NaN) * value[2];
+  const y = (row1[0] ?? Number.NaN) * value[0] + (row1[1] ?? Number.NaN) * value[1] + (row1[2] ?? Number.NaN) * value[2];
+  const z = (row2[0] ?? Number.NaN) * value[0] + (row2[1] ?? Number.NaN) * value[1] + (row2[2] ?? Number.NaN) * value[2];
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  return [x, y, z];
 }
 
 function markerId(point: Record<string, unknown>, index: number): string | null {
@@ -421,6 +1438,32 @@ function transformPoint(pose: Rigid, point: Vec3): Vec3 {
 // T_cw(t) = T_cw(t0) * T_wb(t0) * inverse(T_wb(t))
 export function cameraAt(saved: Rigid, bodyThen: Rigid, bodyNow: Rigid): Rigid {
   return composeRigid(composeRigid(saved, bodyThen), invertRigid(bodyNow));
+}
+
+// One body-to-lens offset from every stored view. Each marker is moved into that view's body frame.
+export function tuneOffset(
+  lens: Lens,
+  views: readonly TuneView[],
+): { pose: Rigid; rms: number; bodyAt: Rigid } | null {
+  if (views.length < 1 || views.length > MAX_TUNE_VIEWS || !finiteLens(lens)) return null;
+  const pooled: Anchor[] = [];
+  for (const view of views) {
+    if (!finiteRigid(view.bodyAt) || view.anchors.length < MIN_ANCHORS) return null;
+    const intoBody = invertRigid(view.bodyAt);
+    for (const anchor of view.anchors) {
+      if (!Number.isFinite(anchor.pixel.u) || !Number.isFinite(anchor.pixel.v) || !finiteVec(anchor.marker.position)) {
+        return null;
+      }
+      pooled.push({
+        pixel: { u: anchor.pixel.u, v: anchor.pixel.v },
+        marker: { id: anchor.marker.id, position: transformPoint(intoBody, anchor.marker.position) },
+      });
+    }
+  }
+  const solved = solveCameraPose(lens, pooled);
+  const bodyAt = views[0]?.bodyAt;
+  if (!solved || !bodyAt) return null;
+  return { pose: composeRigid(solved.pose, invertRigid(bodyAt)), rms: solved.rms, bodyAt };
 }
 
 function invertRigid(pose: Rigid): Rigid {

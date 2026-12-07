@@ -1,25 +1,60 @@
 import {
   cameraAt,
+  cartesianGrid,
+  cylinderGrid,
+  floorGrid,
   originAxes,
   project,
   rigidBodyName,
   scaledLens,
   type Extrinsic,
+  type GridStroke,
   type Lens,
   type Marker,
   type Pixel,
   type Rigid,
 } from "./anchors";
 import { sameFrameShape } from "./camera";
-import { debugFigures, projectSent, vrpnBodies, type Place, type SceneSample, type SentDraw } from "./scene";
+import {
+  DEBUG_CAPTION,
+  DEBUG_POSE_AXIS_M,
+  debugCallouts,
+  debugFigures,
+  FIXTURE_AXIS_M,
+  fixtureFigures,
+  poseForBody,
+  projectSent,
+  type Place,
+  type SceneSample,
+  type SentDraw,
+} from "./scene";
 import type { CalibrationCache } from "./session";
 
 export type OverlayLook = {
   readonly debug: boolean;
+  readonly fixture?: boolean;
   readonly stream: boolean;
   readonly origin: boolean;
   readonly bodies: boolean;
+  readonly axes: boolean;
   readonly markers: boolean;
+  readonly gridCartesian: boolean;
+  readonly gridCylinder: boolean;
+  readonly axisM?: number;
+  readonly finM?: number;
+};
+
+export type OverlayTag = {
+  readonly text: string;
+  readonly tip: Pixel;
+  readonly at: Pixel;
+};
+
+export type GlyphInk = {
+  readonly px: number;
+  readonly line: number;
+  readonly radius: number;
+  readonly spoke: number;
 };
 
 export type BodyMark = { readonly name: string; readonly dots: readonly Pixel[] };
@@ -29,12 +64,20 @@ export type OverlayDraw = {
   readonly axes: ReturnType<typeof originAxes>;
   readonly bodies: readonly BodyMark[];
   readonly sent: SentDraw;
+  readonly grid: readonly GridStroke[];
+  readonly caption: string | null;
+  readonly tags: readonly OverlayTag[];
 };
 
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
+const GRID_COLOR = {
+  positive: "#aeb6c0",
+  negative: "#6e757e",
+  neutral: "#8a9098",
+} as const;
 const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
-const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [] };
+const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [], stations: [] };
 
 export function projectOverlay(
   width: number,
@@ -46,13 +89,13 @@ export function projectOverlay(
   look: OverlayLook,
   place: Place = project,
 ): OverlayDraw {
-  const empty: OverlayDraw = { dots: [], axes: null, bodies: [], sent: EMPTY_SENT };
+  const empty: OverlayDraw = { dots: [], axes: null, bodies: [], sent: EMPTY_SENT, grid: [], caption: null, tags: [] };
   const fitted =
     extrinsic && sameFrameShape(width, height, extrinsic.width, extrinsic.height) ? extrinsic.pose : null;
+  const fixture = look.fixture === true;
   const lens = cache ? scaledLens(cache, width, height) : look.debug ? standInLens(width, height) : null;
   if (!lens || (!fitted && !look.debug)) return empty;
   const pose = fitted && extrinsic ? followBody(fitted, extrinsic, samples) : STAND_IN;
-  const drawn = look.debug && look.stream ? [...samples, ...debugFigures()] : samples;
   const dots: Pixel[] = [];
   if (look.markers && markers) {
     for (const marker of markers) {
@@ -61,11 +104,79 @@ export function projectOverlay(
       if (pixel) dots.push(pixel);
     }
   }
+  let sent = projectSent(lens, pose, samples, { bodies: look.axes, external: look.stream }, place, look.axisM, look.finM);
+  const body = extrinsic?.body ?? null;
+  const inVolume = body !== null && poseForBody(samples, body) !== null;
+  let axes = look.origin && inVolume ? originAxes(lens, pose, place) : null;
+  let grid: GridStroke[] = [];
+  let caption: string | null = null;
+  let tags: OverlayTag[] = [];
+  if (look.debug && look.stream) {
+    const debug = projectSent(
+      lens,
+      pose,
+      debugFigures(),
+      { bodies: true, external: true },
+      place,
+      DEBUG_POSE_AXIS_M,
+      DEBUG_POSE_AXIS_M,
+    );
+    sent = joinSent(sent, debug);
+    caption = DEBUG_CAPTION;
+    tags = projectDebugTags(lens, pose, place);
+  }
+  if (fixture && fitted && inVolume) {
+    const fixtures = projectSent(
+      lens,
+      pose,
+      fixtureFigures(),
+      { bodies: false, external: true },
+      place,
+      FIXTURE_AXIS_M,
+      look.finM,
+    );
+    sent = joinSent(sent, fixtures);
+    if (!axes) axes = originAxes(lens, pose, place);
+    grid = floorGrid(lens, pose, place).map((points) => ({ points, polarity: "neutral" as const }));
+  }
+  if (fitted && inVolume && look.gridCartesian) {
+    const drawn = cartesianGrid(lens, pose, place);
+    grid = [...grid, ...drawn.lines];
+    tags = [...tags, ...drawn.tags];
+  }
+  if (fitted && inVolume && look.gridCylinder) {
+    const drawn = cylinderGrid(lens, pose, place);
+    grid = [...grid, ...drawn.lines];
+    tags = [...tags, ...drawn.tags];
+  }
   return {
     dots,
-    axes: look.origin ? originAxes(lens, pose, place) : null,
+    axes,
     bodies: look.bodies && markers ? rigidBodies(lens, pose, markers, place) : [],
-    sent: projectSent(lens, pose, drawn, { bodies: look.bodies, external: look.stream }, place),
+    sent,
+    grid,
+    caption,
+    tags,
+  };
+}
+
+export function projectDebugTags(lens: Lens, pose: Rigid, place: Place = project): OverlayTag[] {
+  const tags: OverlayTag[] = [];
+  for (const callout of debugCallouts()) {
+    const tip = place(lens, pose, callout.tip);
+    const at = place(lens, pose, callout.label);
+    if (tip && at) tags.push({ text: callout.text, tip, at });
+  }
+  return tags;
+}
+
+function joinSent(left: SentDraw, right: SentDraw): SentDraw {
+  return {
+    dots: [...left.dots, ...right.dots],
+    lines: [...left.lines, ...right.lines],
+    triads: [...left.triads, ...right.triads],
+    fins: [...left.fins, ...right.fins],
+    stations: [...left.stations, ...right.stations],
   };
 }
 
@@ -85,30 +196,54 @@ export function rigidBodies(lens: Lens, pose: Rigid, markers: readonly Marker[],
   return bodies;
 }
 
+// Screen strokes stay a constant size on the preview. pixelScale is frame pixels per screen pixel.
+export function glyphInk(markerPx: number, pixelScale: number): GlyphInk {
+  const px = pixelScale > 0 && Number.isFinite(pixelScale) ? pixelScale : 1;
+  return { px, line: 2.5 * px, radius: markerPx * px, spoke: 2 * px };
+}
+
+export function overlayPixelScale(canvas: HTMLCanvasElement, width: number, height: number): number {
+  return 1 / shownScale(canvas, width, height);
+}
+
 export function paintOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   overlay: OverlayDraw,
   opacity: number,
+  markerPx = 4,
+  pixelScale?: number,
 ): void {
   if (opacity <= 0) return;
-  const px = 1 / shownScale(ctx.canvas, width, height);
-  const line = 2.5 * px;
+  const ink = glyphInk(markerPx, pixelScale ?? overlayPixelScale(ctx.canvas, width, height));
+  const px = ink.px;
+  const line = ink.line;
+  const radius = ink.radius;
   ctx.save();
   ctx.globalAlpha = opacity;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.fillStyle = "#eceae4";
-  for (const pixel of overlay.dots) fillDot(ctx, pixel);
-  drawBodies(ctx, overlay.bodies, px);
-  drawSent(ctx, overlay.sent, px, line);
+  ctx.lineWidth = px;
+  for (const stroke of overlay.grid) {
+    ctx.strokeStyle = GRID_COLOR[stroke.polarity];
+    strokePath(ctx, stroke.points);
+  }
+  for (const pixel of overlay.dots) fillDot(ctx, pixel, radius);
+  drawBodies(ctx, overlay.bodies, px, radius);
+  drawSent(ctx, overlay.sent, px, line, radius);
   const axes = overlay.axes;
   if (axes && axes.arrows.length > 0) {
-    ctx.beginPath();
-    ctx.fillStyle = "#ffffff";
-    ctx.arc(axes.origin.u, axes.origin.v, 3 * px, 0, Math.PI * 2);
-    ctx.fill();
+    if (axes.ring > 0) {
+      ctx.beginPath();
+      ctx.fillStyle = "#ff1f1f";
+      ctx.arc(axes.origin.u, axes.origin.v, axes.ring, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = line;
+      ctx.strokeStyle = "#1a1c20";
+      ctx.stroke();
+    }
     ctx.font = `${14 * px}px sans-serif`;
     for (const arrow of axes.arrows) {
       const color = AXIS_COLOR[arrow.name];
@@ -118,13 +253,15 @@ export function paintOverlay(
       ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
     }
   }
+  if (overlay.caption) paintCaption(ctx, overlay.caption, px);
+  paintTags(ctx, overlay.tags, px, line);
   ctx.restore();
 }
 
 function followBody(saved: Rigid, extrinsic: Extrinsic, samples: readonly SceneSample[]): Rigid {
   if (!extrinsic.body || !extrinsic.bodyAt) return saved;
-  const live = vrpnBodies(samples).find((item) => item.name === extrinsic.body);
-  return cameraAt(saved, extrinsic.bodyAt, live?.pose ?? extrinsic.bodyAt);
+  const live = poseForBody(samples, extrinsic.body);
+  return cameraAt(saved, extrinsic.bodyAt, live ?? extrinsic.bodyAt);
 }
 
 function standInLens(width: number, height: number): Lens {
@@ -138,14 +275,17 @@ function shownScale(canvas: HTMLCanvasElement, width: number, height: number): n
   return scale > 0 && Number.isFinite(scale) ? scale : 1;
 }
 
-function fillDot(ctx: CanvasRenderingContext2D, pixel: Pixel) {
+function fillDot(ctx: CanvasRenderingContext2D, pixel: Pixel, radius: number) {
   ctx.beginPath();
   ctx.fillStyle = "#eceae4";
-  ctx.arc(pixel.u, pixel.v, 3, 0, Math.PI * 2);
+  ctx.arc(pixel.u, pixel.v, radius, 0, Math.PI * 2);
   ctx.fill();
+  ctx.lineWidth = radius * 0.35;
+  ctx.strokeStyle = "#1a1c20";
+  ctx.stroke();
 }
 
-function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], px: number) {
+function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], px: number, radius: number) {
   if (bodies.length === 0) return;
   ctx.lineWidth = 2 * px;
   for (let index = 0; index < bodies.length; index += 1) {
@@ -170,43 +310,62 @@ function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], 
     ctx.stroke();
     for (const dot of body.dots) {
       ctx.beginPath();
-      ctx.arc(dot.u, dot.v, 4 * px, 0, Math.PI * 2);
+      ctx.arc(dot.u, dot.v, radius, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 }
 
-function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, line: number) {
-  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0) return;
+function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, line: number, radius: number) {
+  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0 && sent.stations.length === 0) {
+    return;
+  }
   for (const fin of sent.fins) fillFin(ctx, fin);
   ctx.strokeStyle = "#e6e6e6";
   ctx.lineWidth = line;
   for (const points of sent.lines) strokePath(ctx, points);
-  for (const fin of sent.fins) {
-    strokePath(ctx, fin.ribbon, "#ffffff", px, true);
-    ctx.strokeStyle = AXIS_COLOR[fin.name];
-    ctx.lineWidth = 2 * px;
+  for (const fin of sent.fins) strokePath(ctx, fin.ribbon, "#ffffff", px, true);
+  ctx.fillStyle = "#000000";
+  for (const pixel of sent.stations) {
     ctx.beginPath();
-    for (const rib of fin.ribs) {
-      ctx.moveTo(rib.origin.u, rib.origin.v);
-      ctx.lineTo(rib.tip.u, rib.tip.v);
-    }
-    ctx.stroke();
+    ctx.arc(pixel.u, pixel.v, radius, 0, Math.PI * 2);
+    ctx.fill();
   }
-  for (const pixel of sent.dots) fillDot(ctx, pixel);
+  for (const pixel of sent.dots) fillDot(ctx, pixel, radius);
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
+  }
+}
+
+function paintCaption(ctx: CanvasRenderingContext2D, caption: string, px: number) {
+  const x = 12 * px;
+  const y = 22 * px;
+  ctx.font = `${14 * px}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  ctx.strokeStyle = "#1a1c20";
+  ctx.fillStyle = "#eceae4";
+  ctx.strokeText(caption, x, y);
+  ctx.fillText(caption, x, y);
+}
+
+function paintTags(ctx: CanvasRenderingContext2D, tags: readonly OverlayTag[], px: number, line: number) {
+  if (tags.length === 0) return;
+  ctx.font = `${12 * px}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  for (const tag of tags) {
+    ctx.strokeStyle = "#1a1c20";
+    ctx.fillStyle = "#eceae4";
+    strokeArrow(ctx, "#eceae4", tag.tip, tag.at, line * 0.7);
+    ctx.strokeText(tag.text, tag.at.u + 4 * px, tag.at.v);
+    ctx.fillText(tag.text, tag.at.u + 4 * px, tag.at.v);
   }
 }
 
 function fillFin(ctx: CanvasRenderingContext2D, fin: SentDraw["fins"][number]) {
   if (fin.ribbon.length < 3) return;
   trace(ctx, fin.ribbon, true);
-  ctx.save();
-  ctx.globalAlpha *= 0.3;
   ctx.fillStyle = AXIS_COLOR[fin.name];
   ctx.fill();
-  ctx.restore();
 }
 
 function strokePath(

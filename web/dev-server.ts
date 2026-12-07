@@ -24,11 +24,11 @@ import {
   type StoredCamera,
 } from "./src/cameras";
 import { markersFromNatNet } from "./src/natnet";
-import { rememberSample, sceneMessage, type SceneSample } from "./src/scene";
-import { VrpnSession } from "./src/vrpn";
+import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
+import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
-import { textRoute, type PictureLook } from "./src/control";
+import { textRoute, type CaptureCommand, type PictureLook } from "./src/control";
 import { dateForMediaTime, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
@@ -248,7 +248,11 @@ async function route(
     return;
   }
   if (path === "/api/extrinsic" && req.method === "PUT") {
-    await putExtrinsic(req, res, camera);
+    await putExtrinsic(req, res, camera, ctx.relay);
+    return;
+  }
+  if (path === "/api/extrinsic" && req.method === "DELETE") {
+    await deleteExtrinsic(res, camera, ctx.relay);
     return;
   }
   if (path === "/api/photos" && req.method === "POST") {
@@ -261,6 +265,18 @@ async function route(
   }
   if (path === "/api/takes" && req.method === "POST") {
     await putTake(req, res, ctx.relay);
+    return;
+  }
+  if (path === "/api/recording" && req.method === "GET") {
+    sendJson(res, 200, recordingStatus(ctx.relay, camera));
+    return;
+  }
+  if (path === "/api/recording/start" && req.method === "POST") {
+    await postRecording(req, res, ctx.relay, "record_start", camera);
+    return;
+  }
+  if (path === "/api/recording/stop" && req.method === "POST") {
+    await postRecording(req, res, ctx.relay, "record_stop", camera);
     return;
   }
   sendJson(res, 404, { error: "not found" });
@@ -382,7 +398,19 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
   if (!take.painted && takeNeedsBake(take.look, looks, markers, scenes, extrinsic)) {
     lookApplied = await bakeSavedTake(cameraPath, (frame, index, fps, width, height) => {
       const onPhone = dateForMediaTime(take.frames, mediaTimeAt(take.frames, index, fps), phoneDate);
-      paintTakeFrame(frame, width, height, serverDate + (onPhone - phoneDate), cache, extrinsic, looks, markers, scenes, take.look);
+      paintTakeFrame(
+        frame,
+        width,
+        height,
+        serverDate + (onPhone - phoneDate),
+        cache,
+        extrinsic,
+        looks,
+        markers,
+        scenes,
+        take.look,
+        take.glyphPx,
+      );
     });
   }
   sendJson(res, 200, { file: take.file, data: null, look: lookApplied });
@@ -401,11 +429,32 @@ async function bakeSavedTake(
   }
   const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
   const temp = join(tmpdir(), `xrk-bake-${Date.now()}${ext}`);
-  const baked = await bakeFrames(raw, temp, paint);
-  if (!baked) return false;
+  const file = cameraPath.slice(cameraPath.lastIndexOf("/") + 1);
+  console.log(`xrkinescope bake ${file}`);
+  let shown = 0;
+  const baked = await bakeFrames(raw, temp, paint, (index, total) => {
+    const now = Date.now();
+    if (now < shown) return;
+    shown = now + 1000;
+    console.log(bakeProgress(file, index, total));
+  });
+  if (!baked) {
+    console.log(`xrkinescope bake ${file} failed`);
+    return false;
+  }
   await copyFile(temp, cameraPath);
   await rm(temp, { force: true });
+  console.log(`xrkinescope bake ${file} done`);
   return true;
+}
+
+function bakeProgress(file: string, index: number, total: number): string {
+  const done = index + 1;
+  if (!(total > 0)) return `xrkinescope bake ${file} ${done}`;
+  const pct = Math.min(100, Math.round((done / total) * 100));
+  const slots = 20;
+  const filled = Math.min(slots, Math.round((pct / 100) * slots));
+  return `xrkinescope bake ${file} [${"#".repeat(filled)}${"-".repeat(slots - filled)}] ${pct}% ${done}/${total}`;
 }
 
 function jsonPathFor(cameraPath: string): string {
@@ -444,10 +493,11 @@ async function readExtrinsic(): Promise<ExtrinsicFile | null> {
     parsed.savedAt,
     parsed.body,
     parsed.bodyAt,
+    parsed.views,
   );
 }
 
-async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: string | null): Promise<void> {
+async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: string | null, relay: Relay): Promise<void> {
   const body = await readBody(req);
   let value: unknown;
   try {
@@ -469,6 +519,7 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: s
     parsed.savedAt,
     parsed.body,
     parsed.bodyAt,
+    parsed.views,
   );
   if (!camera) {
     await writeFile(extrinsicTmpPath, `${JSON.stringify(saved, null, 2)}\n`);
@@ -488,7 +539,26 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: s
     sendJson(res, 409, { error: "That rigid body is already on another camera." });
     return;
   }
+  sendExtrinsic(relay, camera, saved);
   sendJson(res, 200, saved);
+}
+
+async function deleteExtrinsic(res: ServerResponse, camera: string | null, relay: Relay): Promise<void> {
+  if (!camera) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
+  const cleared = await withCameras(async (stored) => {
+    const prev = stored.find((item) => item.id === camera);
+    if (!prev) return { cameras: null, result: false };
+    return { cameras: replaceCamera(stored, { id: camera, cache: prev.cache, extrinsic: null }), result: true };
+  });
+  if (!cleared) {
+    sendJson(res, 404, { error: "no camera" });
+    return;
+  }
+  sendExtrinsic(relay, camera, null);
+  sendJson(res, 200, { extrinsic: null });
 }
 
 let storeTail: Promise<void> = Promise.resolve();
@@ -595,32 +665,13 @@ function accept(relay: Relay, socket: WebSocket) {
           bindPhone(relay, socket, route.camera ?? `phone-${looseCamera}`);
           if (relay.markerText && socket.readyState === WebSocket.OPEN) socket.send(relay.markerText);
           if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
+          if (relay.look && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(relay.look));
         }
         return;
       }
       if (route.kind === "command") {
         if (route.look) rememberLook(relay, route.look);
-        const outbound = JSON.stringify(
-          route.look
-            ? {
-                command: route.command,
-                contrast: route.look.contrast,
-                opacity: route.look.opacity,
-                debug: route.look.debug,
-                stream: route.look.stream,
-                origin: route.look.origin,
-                bodies: route.look.bodies,
-                markers: route.look.markers,
-              }
-            : { command: route.command },
-        );
-        let sent = false;
-        for (const [phone, link] of relay.phones) {
-          if (route.camera && link.camera !== route.camera) continue;
-          if (phone.readyState !== WebSocket.OPEN) continue;
-          phone.send(outbound);
-          sent = true;
-        }
+        const sent = sendPhoneCommand(relay, route.command, route.camera, route.look);
         if (!sent && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ status: "The phone is not connected." }));
         }
@@ -698,21 +749,139 @@ function bindPhone(relay: Relay, socket: WebSocket, camera: string) {
   }
   relay.phones.set(socket, { camera, recording: false, takeId: null });
   sendRoster(relay);
+  void extrinsicFor(camera).then((extrinsic) => {
+    if (!extrinsic || socket.readyState !== WebSocket.OPEN) return;
+    if (relay.phones.get(socket)?.camera !== camera) return;
+    sendExtrinsic(relay, camera, extrinsic);
+  });
 }
 
 function sendRoster(relay: Relay) {
-  const cameras: { id: string; recording: boolean }[] = [];
-  const seen = new Set<string>();
-  for (const link of relay.phones.values()) {
-    if (seen.has(link.camera)) continue;
-    seen.add(link.camera);
-    cameras.push({ id: link.camera, recording: link.recording });
-  }
-  const text = JSON.stringify({ cameras });
+  const text = JSON.stringify({ cameras: linkedCameras(relay).map(({ id, recording }) => ({ id, recording })) });
   for (const desktop of relay.desktops) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(text);
   }
+}
+
+function linkedCameras(relay: Relay): { id: string; recording: boolean; takeId: string | null }[] {
+  const cameras: { id: string; recording: boolean; takeId: string | null }[] = [];
+  const seen = new Set<string>();
+  for (const link of relay.phones.values()) {
+    if (seen.has(link.camera)) continue;
+    seen.add(link.camera);
+    cameras.push({ id: link.camera, recording: link.recording, takeId: link.takeId });
+  }
+  return cameras;
+}
+
+function recordingStatus(relay: Relay, camera: string | null): {
+  serverDate: number;
+  cameras: { id: string; recording: boolean; takeId: string | null }[];
+  camera: string | null;
+  recording: boolean | null;
+  takeId: string | null;
+} {
+  const cameras = linkedCameras(relay);
+  const picked = camera ? cameras.find((item) => item.id === camera) : cameras.length === 1 ? cameras[0] : undefined;
+  return {
+    serverDate: Date.now(),
+    cameras,
+    camera: picked?.id ?? camera,
+    recording: picked ? picked.recording : null,
+    takeId: picked?.takeId ?? null,
+  };
+}
+
+async function postRecording(
+  req: IncomingMessage,
+  res: ServerResponse,
+  relay: Relay,
+  command: "record_start" | "record_stop",
+  queryCamera: string | null,
+): Promise<void> {
+  const bodyCamera = await readRecordingCamera(req);
+  if (bodyCamera === false) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
+  if (queryCamera && bodyCamera && queryCamera !== bodyCamera) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
+  const requested = queryCamera ?? bodyCamera;
+  const linked = linkedCameras(relay);
+  const target = requested
+    ? linked.find((item) => item.id === requested)
+    : linked.length === 1
+      ? linked[0]
+      : undefined;
+  if (!target) {
+    sendJson(res, requested ? 404 : 409, {
+      error: requested ? "phone not connected" : linked.length === 0 ? "phone not connected" : "camera required",
+      serverDate: Date.now(),
+      cameras: linked,
+    });
+    return;
+  }
+  const wantRecord = command === "record_start";
+  if (target.recording === wantRecord) {
+    sendJson(res, 200, {
+      ok: true,
+      changed: false,
+      command,
+      camera: target.id,
+      recording: target.recording,
+      takeId: target.takeId,
+      serverDate: Date.now(),
+      cameras: linked,
+    });
+    return;
+  }
+  const serverDate = Date.now();
+  const sent = sendPhoneCommand(relay, command, target.id, relay.look);
+  if (!sent) {
+    sendJson(res, 404, { error: "phone not connected", serverDate, cameras: linkedCameras(relay) });
+    return;
+  }
+  sendJson(res, 200, {
+    ok: true,
+    changed: true,
+    command,
+    camera: target.id,
+    recording: target.recording,
+    takeId: target.takeId,
+    serverDate,
+    cameras: linkedCameras(relay),
+  });
+}
+
+async function readRecordingCamera(req: IncomingMessage): Promise<string | null | false> {
+  const length = Number(req.headers["content-length"] ?? 0);
+  if (!Number.isFinite(length) || length <= 0) return null;
+  const body = await readBody(req);
+  if (body.length === 0) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(body.toString("utf8"));
+  } catch {
+    return false;
+  }
+  if (!isRecord(value)) return false;
+  if (value.camera === undefined) return null;
+  return parseCameraId(value.camera) ?? false;
+}
+
+function sendPhoneCommand(relay: Relay, command: CaptureCommand, camera: string | null, look: PictureLook | null): boolean {
+  const outbound = JSON.stringify(look ? { ...look, command } : { command });
+  let sent = false;
+  for (const [phone, link] of relay.phones) {
+    if (camera && link.camera !== camera) continue;
+    if (phone.readyState !== WebSocket.OPEN) continue;
+    phone.send(outbound);
+    sent = true;
+  }
+  return sent;
 }
 
 function acceptMarkers(relay: Relay, socket: WebSocket) {
@@ -736,7 +905,7 @@ function acceptMarkers(relay: Relay, socket: WebSocket) {
 const NATNET_GROUP = "239.255.42.99";
 const NATNET_PORT = 1511;
 
-// Node's own UDP socket is refused by macOS local-network privacy (EHOSTUNREACH). A python3 child is allowed and forwards one frame every 200ms.
+// Node's own UDP socket is refused by macOS local-network privacy (EHOSTUNREACH). A python3 child is allowed and forwards one frame each 1/60 s.
 const NATNET_LISTENER = `
 import base64, socket, sys, time
 group, port, ifaces = sys.argv[1], int(sys.argv[2]), sys.argv[3:] or ["0.0.0.0"]
@@ -758,7 +927,7 @@ last = 0.0
 while True:
     packet, addr = sock.recvfrom(65535)
     now = time.monotonic()
-    if now - last < 0.2:
+    if now - last < 1/60:
         continue
     last = now
     sys.stdout.write(addr[0] + " " + base64.b64encode(packet).decode() + "\\n")
@@ -810,33 +979,33 @@ function natnetLine(line: string): { host: string | null; packet: string } {
 }
 
 const vrpnScript = fileURLToPath(new URL("./vrpn-listen.py", import.meta.url));
+// A body that has not reported for this long has left the stream, so the last pose does not stay up.
+const VRPN_STALE_MS = 500;
+// shortcut: one 60 fps frame. Lower it if the camera is faster and the take should follow.
+const LIVE_POSE_MS = 16;
 
 function listenVrpn(relay: Relay, host: string): ChildProcess {
   const port = process.env.XRK_VRPN_PORT?.trim() || "3883";
   const child = spawn("python3", [vrpnScript, host, port], { stdio: ["ignore", "pipe", "pipe"] });
   const session = new VrpnSession();
   const seen = new Map<string, number>();
+  const sent = new Map<string, VrpnPose>();
+  const queued = new Map<string, VrpnPose>();
   let pending = "";
   let announced = false;
-  child.stdout?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => {
-    pending += chunk;
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line) continue;
-      const pose = session.note(Buffer.from(line, "base64"));
-      if (!pose) continue;
-      const stream = `vrpn/${pose.name}`;
-      if (stream.length > 128) continue;
-      const now = Date.now();
-      if (now - (seen.get(stream) ?? 0) < 50) continue;
-      seen.set(stream, now);
-      if (!announced) {
-        announced = true;
-        console.log(`xrkinescope vrpn ${host} ${pose.name}`);
-      }
-      publishScene(relay, {
+  let closed = false;
+  let lastForward = 0;
+  let forwardTimer: ReturnType<typeof setTimeout> | null = null;
+  const flush = (now: number) => {
+    if (forwardTimer !== null) {
+      clearTimeout(forwardTimer);
+      forwardTimer = null;
+    }
+    if (closed || queued.size === 0) return;
+    lastForward = now;
+    for (const [stream, pose] of queued) {
+      sent.set(stream, pose);
+      rememberSample(relay.samples, {
         version: 1,
         source: "vrpn",
         stream,
@@ -845,21 +1014,81 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
         data: { position_m: pose.position, quaternion_xyzw: pose.rotation },
       });
     }
+    queued.clear();
+    broadcastScene(relay);
+  };
+  const notePose = (pose: VrpnPose) => {
+    const stream = `vrpn/${pose.name}`;
+    if (stream.length > 128) return;
+    const now = Date.now();
+    seen.set(stream, now);
+    const held = queued.get(stream) ?? sent.get(stream);
+    if (held && !poseMoved(held, pose)) return;
+    if (!announced) {
+      announced = true;
+      console.log(`xrkinescope vrpn ${host} ${pose.name}`);
+    }
+    queued.set(stream, pose);
+    if (forwardTimer !== null) return;
+    const wait = Math.max(0, LIVE_POSE_MS - (now - lastForward));
+    forwardTimer = setTimeout(() => flush(Date.now()), wait);
+  };
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    pending += chunk;
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line) continue;
+      const pose = session.note(Buffer.from(line, "base64"));
+      if (pose) notePose(pose);
+    }
   });
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => {
     const text = chunk.trim();
     if (text) console.log(`xrkinescope vrpn ${text}`);
   });
+  const stale = setInterval(() => {
+    const now = Date.now();
+    const gone: string[] = [];
+    for (const [stream, at] of seen) {
+      if (now - at < VRPN_STALE_MS) continue;
+      gone.push(stream);
+      seen.delete(stream);
+      sent.delete(stream);
+      queued.delete(stream);
+    }
+    if (gone.length > 0) dropStreams(relay, gone);
+  }, 200);
+  const stop = () => {
+    closed = true;
+    if (forwardTimer !== null) clearTimeout(forwardTimer);
+    forwardTimer = null;
+    clearInterval(stale);
+    dropStreams(relay, [...seen.keys()]);
+    seen.clear();
+    sent.clear();
+    queued.clear();
+  };
+  child.on("exit", stop);
   child.on("error", (error) => {
     console.log(`xrkinescope vrpn unavailable: ${error.message}`);
+    stop();
   });
   console.log(`xrkinescope vrpn ${host}:${port}`);
   return child;
 }
 
-function publishScene(relay: Relay, value: unknown) {
-  if (!rememberSample(relay.samples, value)) return;
+function dropStreams(relay: Relay, streams: readonly string[]) {
+  let dropped = false;
+  for (const stream of streams) {
+    if (relay.samples.delete(stream)) dropped = true;
+  }
+  if (dropped) broadcastScene(relay);
+}
+
+function broadcastScene(relay: Relay) {
   noteScene(relay);
   const message = sceneMessage(relay.samples);
   for (const desktop of relay.ingestDesktops) {
@@ -867,6 +1096,14 @@ function publishScene(relay: Relay, value: unknown) {
     desktop.send(message);
   }
   sendPhones(relay, message);
+}
+
+function sendExtrinsic(relay: Relay, camera: string, extrinsic: ExtrinsicFile | null) {
+  const text = JSON.stringify({ kind: "extrinsic", camera, extrinsic });
+  for (const [phone, link] of relay.phones) {
+    if (link.camera !== camera || phone.readyState !== WebSocket.OPEN) continue;
+    phone.send(text);
+  }
 }
 
 function sendPhones(relay: Relay, text: string) {
@@ -917,7 +1154,7 @@ function publishMarkers(relay: Relay, text: string) {
     for (const link of relay.phones.values()) {
       if (!link.takeId) continue;
       const take = relay.takes.get(link.takeId);
-      // shortcut: a take keeps at most 100000 samples, raise it if a long capture drops the early motion.
+      // shortcut: a take keeps at most 100000 samples. At 60 Hz that is about half an hour, raise it if a long capture drops the early motion.
       if (take && take.markers.length < 100_000) take.markers.push({ date, markers: cloud });
     }
   }
@@ -980,6 +1217,7 @@ function attachIngest(server: EventEmitter, relay: Relay) {
 }
 
 function acceptIngest(relay: Relay, socket: WebSocket) {
+  const published = new Set<string>();
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const text = toBuffer(data).toString("utf8");
@@ -988,17 +1226,21 @@ function acceptIngest(relay: Relay, socket: WebSocket) {
       if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
       return;
     }
-    if (!rememberSample(relay.samples, parseJsonText(text))) return;
-    noteScene(relay);
-    const message = sceneMessage(relay.samples);
-    for (const desktop of relay.ingestDesktops) {
-      if (desktop.readyState !== WebSocket.OPEN) continue;
-      desktop.send(message);
+    const value = parseJsonText(text);
+    const forgotten = forgetStream(value);
+    if (forgotten) {
+      published.delete(forgotten);
+      dropStreams(relay, [forgotten]);
+      return;
     }
-    sendPhones(relay, message);
+    if (!rememberSample(relay.samples, value)) return;
+    if (isRecord(value) && typeof value.stream === "string") published.add(value.stream);
+    broadcastScene(relay);
   });
   const drop = () => {
     relay.ingestDesktops.delete(socket);
+    dropStreams(relay, [...published]);
+    published.clear();
   };
   socket.on("close", drop);
   socket.on("error", drop);
