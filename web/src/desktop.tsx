@@ -938,6 +938,10 @@ function DesktopApp() {
         <button type="button" disabled>
           VR arena (WIP)
         </button>
+        {shown && <details>
+          <summary>Pair another device</summary>
+          {phoneUrls.map((url, index) => <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />)}
+        </details>}
         <p className="count">Cameras</p>
         {links.length === 0 ? (
           <p className="status">No camera connected.</p>
@@ -1443,10 +1447,10 @@ function placeLabel(index: number, count: number): string | null {
 }
 
 function phoneUrlsFrom(value: unknown): string[] {
-  if (!isRecord(value) || !Array.isArray(value.addresses) || typeof value.httpsPort !== "number") return [];
+  if (!isRecord(value) || !Array.isArray(value.addresses) || typeof value.invite !== "string" || typeof value.httpsPort !== "number") return [];
   const urls: string[] = [];
   for (const address of value.addresses) {
-    if (typeof address === "string" && address.length > 0) urls.push(`https://${address}:${value.httpsPort}/`);
+    if (typeof address === "string" && address.length > 0) urls.push(`https://${address}:${value.httpsPort}/pair/${value.invite}`);
   }
   return urls;
 }

@@ -1,3 +1,4 @@
+import { buildDevicePages, deviceApi, devicePairing, localController, sameOrigin } from "./device-access";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
@@ -121,6 +122,7 @@ type Relay = {
 type RouteContext = {
   tlsPort: number;
   hosts: string[];
+  invite: string;
   relay: Relay;
 };
 
@@ -130,14 +132,16 @@ export function xrkDev(): Plugin {
   return {
     name: "xrk-pages",
     enforce: "pre",
-    configureServer(server) {
+    async configureServer(server) {
+      const pairing = devicePairing();
       const tls = tlsPort();
       const addresses = lanAddresses();
       const hosts = addresses.length > 0 ? addresses : ["127.0.0.1"];
+      const context = { tlsPort: tls, hosts, relay, invite: pairing.invite };
       server.middlewares.use((req, res, next) => {
+        if (!localController(req)) { res.writeHead(403).end(); return; }
         if (serveOpenCv(req, res)) return;
-        rewritePhoneRoot(req, tls);
-        route(req, res, next, { tlsPort: tls, hosts, relay }).catch((error: unknown) => {
+        route(req, res, next, context).catch((error: unknown) => {
           if (res.headersSent) return;
           const message = error instanceof Error ? error.message : "error";
           res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
@@ -147,7 +151,8 @@ export function xrkDev(): Plugin {
       if (process.env.VITEST || booted || !server.httpServer) return;
       booted = true;
       const certificate = loadDevCertificate(devCertDirectory(), addresses);
-      attachRelay(server.httpServer, relay, false);
+      const pages = certificate ? await buildDevicePages(join(repoRoot, "web")) : null;
+      attachRelay(server.httpServer, relay);
       server.httpServer.once("listening", () => {
         const bound = server.httpServer?.address();
         const port = typeof bound === "object" && bound ? bound.port : httpPort();
@@ -167,8 +172,8 @@ export function xrkDev(): Plugin {
         ingestHttp.on("error", (error) => {
           console.log(`xrkinescope ingest unavailable: ${error.message}`);
         });
-        ingestHttp.listen(ingestPort(), "0.0.0.0", () => {
-          for (const host of hosts) console.log(`xrkinescope ingest ws://${host}:${ingestPort()}/v1/ingest`);
+        ingestHttp.listen(ingestPort(), "127.0.0.1", () => {
+          console.log(`xrkinescope ingest ws://127.0.0.1:${ingestPort()}/v1/ingest`);
         });
         server.httpServer?.on("close", () => {
           natnet.kill();
@@ -179,8 +184,27 @@ export function xrkDev(): Plugin {
           console.log("xrkinescope https unavailable: openssl did not write a certificate");
           return;
         }
-        const httpsServer = createHttps(certificate, server.middlewares);
-        attachRelay(httpsServer, relay, true);
+        const httpsServer = createHttps(certificate, (req, res) => {
+          if (pairing.redeem(req, res)) return;
+          if (!pairing.paired(req) || !sameOrigin(req, "https")) {
+            res.writeHead(403).end("Scan the pairing QR code on the controlling computer.");
+            return;
+          }
+          const path = pathname(req.url);
+          if (deviceApi(req.method, path)) {
+            void route(req, res, () => res.writeHead(404).end(), context).catch(() => res.writeHead(500).end());
+            return;
+          }
+          if (serveOpenCv(req, res)) return;
+          const file = pages?.get(path === "/" ? "/phone.html" : path);
+          if (!file || (req.method !== "GET" && req.method !== "HEAD")) {
+            res.writeHead(404).end();
+            return;
+          }
+          res.writeHead(200, { "content-type": file.type, "cache-control": "no-store" });
+          res.end(req.method === "HEAD" ? undefined : file.body);
+        });
+        attachRelay(httpsServer, relay, pairing);
         httpsServer.on("error", (error) => {
           console.log(`xrkinescope https unavailable: ${error.message}`);
         });
@@ -232,17 +256,6 @@ function noneMatch(header: string, etag: string): boolean {
   return false;
 }
 
-function rewritePhoneRoot(req: IncomingMessage, port: number): void {
-  if (req.method !== "GET" && req.method !== "HEAD") return;
-  if (req.socket.localPort !== port) return;
-  const raw = req.url ?? "/";
-  const queryAt = raw.indexOf("?");
-  const path = queryAt === -1 ? raw : raw.slice(0, queryAt);
-  if (path !== "/") return;
-  const search = queryAt === -1 ? "" : raw.slice(queryAt);
-  req.url = `/phone.html${search}`;
-}
-
 async function route(
   req: IncomingMessage,
   res: ServerResponse,
@@ -255,7 +268,7 @@ async function route(
     return;
   }
   if (path === "/api/host" && req.method === "GET") {
-    sendJson(res, 200, { httpsPort: ctx.tlsPort, addresses: ctx.hosts });
+    sendJson(res, 200, { httpsPort: ctx.tlsPort, addresses: ctx.hosts, invite: ctx.invite });
     return;
   }
   if (path === "/api/cameras" && req.method === "GET") {
@@ -711,12 +724,16 @@ function createRelay(): Relay {
 
 let looseCamera = 0;
 
-function accept(relay: Relay, socket: WebSocket) {
+function accept(relay: Relay, socket: WebSocket, phoneOnly: boolean) {
   let role: "phone" | "desktop" | null = null;
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (!isBinary) {
       const route = textRoute(role, toBuffer(data).toString("utf8"));
       if (route.kind === "join") {
+        if (phoneOnly && route.role !== "phone") {
+          socket.close(1008, "Phone role required");
+          return;
+        }
         role = route.role;
         if (route.role === "desktop") {
           relay.desktops.add(socket);
@@ -949,7 +966,7 @@ function sendPhoneCommand(relay: Relay, command: CaptureCommand, camera: string 
   return sent;
 }
 
-function acceptMarkers(relay: Relay, socket: WebSocket) {
+function acceptMarkers(relay: Relay, socket: WebSocket, readOnly: boolean) {
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const text = toBuffer(data).toString("utf8");
@@ -958,7 +975,7 @@ function acceptMarkers(relay: Relay, socket: WebSocket) {
       if (relay.markerText !== null && socket.readyState === WebSocket.OPEN) socket.send(relay.markerText);
       return;
     }
-    publishMarkers(relay, text);
+    if (!readOnly) publishMarkers(relay, text);
   });
   const drop = () => {
     relay.markerDesktops.delete(socket);
@@ -1239,38 +1256,44 @@ function isDesktopRole(text: string): boolean {
   return isRecord(value) && value.role === "desktop";
 }
 
-function attachRelay(server: EventEmitter, relay: Relay, destroyOther: boolean) {
+function attachRelay(server: EventEmitter, relay: Relay, pairing?: ReturnType<typeof devicePairing>) {
   const cameras = new WebSocketServer({ noServer: true });
   const markers = new WebSocketServer({ noServer: true });
   const ingest = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const path = (req.url ?? "").split("?")[0];
+    const token = process.env.XRK_INGEST_TOKEN;
+    const publisher = !!pairing && path === "/v1/ingest" && !!token && req.headers.authorization === "Bearer " + token;
+    if (pairing ? !sameOrigin(req, "https") || (!publisher && !pairing.paired(req)) : !localController(req)) {
+      socket.destroy();
+      return;
+    }
     if (path === "/camera") {
       cameras.handleUpgrade(req, socket, head, (ws) => {
-        accept(relay, ws);
+        accept(relay, ws, !!pairing);
       });
       return;
     }
     if (path === "/markers") {
       markers.handleUpgrade(req, socket, head, (ws) => {
-        acceptMarkers(relay, ws);
+        acceptMarkers(relay, ws, !!pairing);
       });
       return;
     }
     if (path === "/v1/ingest") {
       ingest.handleUpgrade(req, socket, head, (ws) => {
-        acceptIngest(relay, ws);
+        acceptIngest(relay, ws, pairing && !publisher ? "reader" : publisher ? "publisher" : "local");
       });
       return;
     }
-    if (destroyOther) socket.destroy();
+    if (pairing) socket.destroy();
   });
 }
 
 function attachIngest(server: EventEmitter, relay: Relay) {
   const ingest = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if ((req.url ?? "").split("?")[0] !== "/v1/ingest") {
+    if (!localController(req) || (req.url ?? "").split("?")[0] !== "/v1/ingest") {
       socket.destroy();
       return;
     }
@@ -1280,16 +1303,18 @@ function attachIngest(server: EventEmitter, relay: Relay) {
   });
 }
 
-function acceptIngest(relay: Relay, socket: WebSocket) {
+function acceptIngest(relay: Relay, socket: WebSocket, access: "local" | "publisher" | "reader" = "local") {
   const published = new Set<string>();
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const text = toBuffer(data).toString("utf8");
     if (isDesktopRole(text)) {
+      if (access === "publisher") return;
       relay.ingestDesktops.add(socket);
       if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
       return;
     }
+    if (access === "reader") return;
     const value = parseJsonText(text);
     const forgotten = forgetStream(value);
     if (forgotten) {

@@ -1,8 +1,11 @@
 import WebSocket from "ws";
 
-const port = process.env.XRK_INGEST_PORT || "8733";
 const host = process.argv[2] || "127.0.0.1";
-const url = `ws://${host}:${port}/v1/ingest`;
+const local = host === "127.0.0.1" || host === "localhost";
+const port = local ? process.env.XRK_INGEST_PORT || "8733" : process.env.XRK_TLS_PORT || "8732";
+const token = process.env.XRK_INGEST_TOKEN;
+if (!local && !token) throw new Error("Set XRK_INGEST_TOKEN for the remote publisher.");
+const url = `${local ? "ws" : "wss"}://${host}:${port}/v1/ingest`;
 
 function point(t) {
   return {
@@ -61,7 +64,7 @@ function posture(t) {
   };
 }
 
-const socket = new WebSocket(url);
+const socket = new WebSocket(url, local ? {} : { headers: { Authorization: `Bearer ${token}` } });
 socket.once("open", () => {
   console.log(url);
   const started = Date.now();

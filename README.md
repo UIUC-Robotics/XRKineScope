@@ -56,7 +56,11 @@ npm ci
 npm run dev
 ```
 
-Open the printed `http://127.0.0.1:8731` address on this Mac for the desktop page. On the iPhone, open a printed `https` address on port 8732 (or scan the QR code). The phone and the Mac must be on the same Wi-Fi. Safari will warn about the local certificate; tap Show Details, then visit the website.
+Open the printed `http://127.0.0.1:8731` address on the controlling computer. On the phone or headset, scan the desktop pairing QR code. Verify that the HTTPS address belongs to that computer before accepting its local certificate. On the phone, choose an ID and turn on **Camera** to start streaming. Use **Pair another device** when a picture is already visible.
+
+Each computer runs its own desktop and pairs its own devices. The pairing link grants device access until the server restarts. Keep it within the experiment team and scan again after a restart. Internet access can stay enabled.
+
+The [Ingest API guide](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) covers local measurements and authenticated remote publishers.
 
 Motive NatNet and VRPN addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction keeps its own file at `script/config.ini`.
 

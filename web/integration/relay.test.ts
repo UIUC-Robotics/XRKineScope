@@ -53,6 +53,7 @@ beforeAll(async () => {
       ...env,
       XRK_PORT: String(http),
       XRK_TLS_PORT: String(tls),
+      XRK_INGEST_TOKEN: "relay-test-publisher",
       XRK_INGEST_PORT: String(ingest),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -81,6 +82,29 @@ it("lists the host and the saved cameras", async () => {
   expect(host.httpsPort).toEqual(expect.any(Number));
   const cameras = await readJson(`http://127.0.0.1:${httpPort}/api/cameras`);
   expect(Array.isArray(cameras.cameras)).toBe(true);
+});
+
+it("accepts a separate TLS publisher credential only on the measurement endpoint", async () => {
+  const local = `http://127.0.0.1:${httpPort}`;
+  const { httpsPort } = await readJson(local + "/api/host");
+  const tls = `wss://127.0.0.1:${httpsPort}`;
+  const ca = readFileSync(join(dataDir, "dev-cert", "cert.pem"));
+  const publisher = { ca, headers: { authorization: "Bearer relay-test-publisher" } };
+  await expect(openSocket(tls + "/v1/ingest", { ca })).rejects.toThrow();
+  await expect(openSocket(tls + "/camera", publisher)).rejects.toThrow();
+  await expect(openSocket(`ws://127.0.0.1:${httpPort}/camera`, { origin: "https://foreign.example" })).rejects.toThrow();
+  const watcher = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  const sender = await openSocket(tls + "/v1/ingest", publisher);
+  try {
+    const inbox = textInbox(watcher);
+    watcher.send(JSON.stringify({ role: "desktop" }));
+    await inbox.next();
+    sender.send(JSON.stringify(wand));
+    expect(JSON.parse(await inbox.next()).samples).toContainEqual(expect.objectContaining({ stream: wand.stream }));
+  } finally {
+    sender.close();
+    watcher.close();
+  }
 });
 
 it("revalidates opencv.js and gzips it when the client accepts gzip", async () => {
@@ -416,8 +440,8 @@ function waitClose(socket: WebSocket): Promise<number> {
   });
 }
 
-function openSocket(url: string): Promise<WebSocket> {
-  const socket = new WebSocket(url);
+function openSocket(url: string, options: WebSocket.ClientOptions = {}): Promise<WebSocket> {
+  const socket = new WebSocket(url, options);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.terminate();
