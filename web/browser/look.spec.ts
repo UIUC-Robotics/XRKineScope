@@ -161,7 +161,7 @@ function newestCapture(prefix: string, before: Set<string>, camera = "look-cam")
 async function openPhone(page: Page, id: string): Promise<void> {
   await page.goto("/phone.html");
   await page.getByLabel("Phone ID").fill(id);
-  await page.getByRole("button", { name: "Use camera" }).click();
+  await page.getByRole("switch", { name: "Camera" }).click();
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
   await expect(page.getByText(/\d+×\d+/)).toBeVisible();
 }

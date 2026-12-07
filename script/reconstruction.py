@@ -31,6 +31,10 @@ from scipy.spatial.transform import Rotation
 
 CONFIG_PATH = Path(__file__).with_name("config.ini")
 STREAM = "rod/arm"
+
+
+def forget_message() -> dict:
+    return {"version": 1, "stream": STREAM, "forget": True}
 MAX_FRAME = 8_000_000
 
 AXES = {
@@ -118,6 +122,7 @@ class App:
     guess_sig: tuple | None = None
     generation: int = 0
     done_token: object | None = None
+    cleared: bool = False
 
 
 def ordered(bodies: list[Body]) -> list[Body]:
@@ -717,6 +722,7 @@ async def fit_loop(app: App) -> None:
             frame = measure_frame(spec, poses)
         except MeasurementError as error:
             set_note(app, str(error))
+            await clear_rod(app)
             app.done_token = token
             continue
         started = time.perf_counter()
@@ -726,6 +732,7 @@ async def fit_loop(app: App) -> None:
             app.guess = None
             app.guess_sig = None
             set_note(app, str(error).splitlines()[0][:200])
+            await clear_rod(app)
             app.done_token = token
             continue
         if not app.running or generation != app.generation:
@@ -743,7 +750,23 @@ async def fit_loop(app: App) -> None:
             await client.send(json.dumps(posture_message(result, frame)))
         except Exception as error:
             set_note(app, str(error).splitlines()[0][:200])
+        else:
+            app.cleared = False
         app.done_token = token
+
+
+async def clear_rod(app: App) -> None:
+    if app.cleared:
+        return
+    client = app.client
+    if client is None or client.closed:
+        return
+    try:
+        await client.send(json.dumps(forget_message()))
+    except Exception as error:
+        set_note(app, str(error).splitlines()[0][:200])
+        return
+    app.cleared = True
 
 
 async def keys(stdscr, app: App) -> None:
@@ -775,8 +798,13 @@ async def run(stdscr, app: App) -> None:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         app.running = False
-        if app.client is not None:
-            app.client.close()
+        client = app.client
+        if client is not None and not client.closed:
+            try:
+                await asyncio.wait_for(client.send(json.dumps(forget_message())), 0.4)
+            except Exception:
+                pass
+            client.close()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

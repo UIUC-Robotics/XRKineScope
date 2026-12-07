@@ -1,4 +1,5 @@
 import { project, type Lens, type Pixel, type Rigid, type Vec3 } from "./anchors";
+import { FIN_M } from "./control";
 
 export type Place = (lens: Lens, pose: Rigid, world: Vec3) => Pixel | null;
 
@@ -51,13 +52,12 @@ export type SentDraw = {
   readonly lines: readonly (readonly Pixel[])[];
   readonly triads: readonly Triad[];
   readonly fins: readonly Fin[];
+  readonly stations: readonly Pixel[];
 };
 
 type Quat = readonly [number, number, number, number];
 
 const POSE_AXIS_M = 0.05;
-const FIN_M = 0.08;
-const FIN_REF_M = 0.3;
 const RIB_STRIDE = 6;
 // shortcut: 32 streams and 2000 points, raise both if one sender needs more
 const MAX_STREAMS = 32;
@@ -107,6 +107,11 @@ export function rememberSample(samples: Map<string, SceneSample>, value: unknown
   return true;
 }
 
+export function forgetStream(value: unknown): string | null {
+  if (!isRecord(value) || value.forget !== true) return null;
+  return text(value.stream, 128);
+}
+
 export function sceneMessage(samples: ReadonlyMap<string, SceneSample>): string {
   return JSON.stringify({ kind: "scene", samples: [...samples.values()].map(wireSample) });
 }
@@ -129,11 +134,13 @@ export function projectSent(
   layers: SceneLayers,
   place: Place = project,
   axisM = POSE_AXIS_M,
+  finM = FIN_M,
 ): SentDraw {
   const dots: Pixel[] = [];
   const lines: Pixel[][] = [];
   const triads: Triad[] = [];
   const fins: Fin[] = [];
+  const stations: Pixel[] = [];
   for (const sample of samples) {
     if (!visible(sample, layers)) continue;
     const pose = sample.frame === "camera" ? CAMERA_FRAME : cameraPose;
@@ -149,11 +156,12 @@ export function projectSent(
       if (triad) triads.push(triad);
       continue;
     }
-    const posture = projectPosture(lens, pose, sample.positions, sample.rotations, place, (axisM * FIN_M) / FIN_REF_M);
+    const posture = projectPosture(lens, pose, sample.positions, sample.rotations, place, finM);
     lines.push(...posture.lines);
     fins.push(...posture.fins);
+    stations.push(...posture.stations);
   }
-  return { dots, lines, triads, fins };
+  return { dots, lines, triads, fins, stations };
 }
 
 function visible(sample: SceneSample, layers: SceneLayers): boolean {
@@ -172,12 +180,14 @@ function projectPosture(
   rotations: readonly Quat[],
   place: Place,
   finM: number,
-): { lines: Pixel[][]; fins: Fin[] } {
+): { lines: Pixel[][]; fins: Fin[]; stations: Pixel[] } {
   const lines: Pixel[][] = [];
   const fins: Fin[] = [];
+  const stations: Pixel[] = [];
   let run: { center: Pixel; tips: readonly [Pixel, Pixel, Pixel] }[] = [];
   const flush = () => {
     if (run.length === 0) return;
+    stations.push(...run.map((station) => station.center));
     if (run.length >= 2) lines.push(run.map((station) => station.center));
     for (let axis = 0; axis < AXES.length; axis += 1) {
       const name = AXES[axis]?.[0];
@@ -208,7 +218,7 @@ function projectPosture(
     run.push(station);
   }
   flush();
-  return { lines, fins };
+  return { lines, fins, stations };
 }
 
 function projectStation(

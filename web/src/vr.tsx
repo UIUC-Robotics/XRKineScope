@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { parseCloud, rigidBodyNames, type Marker } from "./anchors";
 import { arenaSegments, type ArenaLayers, type XrPose } from "./arena";
-import { AXIS_M, AXIS_MAX_M, AXIS_MIN_M, MARKER_MAX_PX, MARKER_MIN_PX, scrollGlyphs } from "./control";
+import { AXIS_M, AXIS_MAX_M, AXIS_MIN_M, FIN_M, MARKER_MAX_PX, MARKER_MIN_PX, scrollGlyphs } from "./control";
 import { parseSceneMessage, type SceneSample } from "./scene";
 import { startArenaSession } from "./vr-session";
 import "./styles.css";
@@ -58,7 +58,7 @@ function VrApp() {
       const target = event.target;
       if (target instanceof HTMLElement && target.closest("input, textarea, select, button")) return;
       event.preventDefault();
-      const next = scrollGlyphs(axisRef.current, pointRef.current, event.deltaX, event.deltaY, event.shiftKey, event.deltaMode);
+      const next = scrollGlyphs(axisRef.current, FIN_M, pointRef.current, event.deltaX, event.deltaY, event.shiftKey, false, event.deltaMode);
       axisRef.current = next.axisM;
       pointRef.current = next.markerPx;
       setAxisM(next.axisM);

@@ -14,6 +14,7 @@ export type CaptureNote = {
 };
 
 export const AXIS_M = 0.05;
+export const FIN_M = 0.08;
 export const MARKER_PX = 4;
 export const AXIS_MIN_M = 0.02;
 export const AXIS_MAX_M = 2;
@@ -30,22 +31,26 @@ export type PictureLook = {
   readonly axes: boolean;
   readonly markers: boolean;
   readonly axisM: number;
+  readonly finM: number;
   readonly markerPx: number;
 };
 
-// Scroll up lengthens. Shift-scroll changes the marker size. A line or page delta becomes pixels.
+// Scroll up lengthens the axes. Option-scroll lengthens the fins. Shift-scroll changes the marker size.
 export function scrollGlyphs(
   axisM: number,
+  finM: number,
   markerPx: number,
   deltaX: number,
   deltaY: number,
   shift: boolean,
+  alt = false,
   deltaMode = 0,
-): { readonly axisM: number; readonly markerPx: number } {
+): { readonly axisM: number; readonly finM: number; readonly markerPx: number } {
   const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1;
   const raw = (shift && deltaY === 0 ? deltaX : deltaY) * unit;
-  if (shift) return { axisM, markerPx: stepGlyph(markerPx, raw, MARKER_MIN_PX, MARKER_MAX_PX) };
-  return { axisM: stepGlyph(axisM, raw, AXIS_MIN_M, AXIS_MAX_M), markerPx };
+  if (shift) return { axisM, finM, markerPx: stepGlyph(markerPx, raw, MARKER_MIN_PX, MARKER_MAX_PX) };
+  if (alt) return { axisM, finM: stepGlyph(finM, raw, AXIS_MIN_M, AXIS_MAX_M), markerPx };
+  return { axisM: stepGlyph(axisM, raw, AXIS_MIN_M, AXIS_MAX_M), finM, markerPx };
 }
 
 export type TextRoute =
@@ -84,12 +89,14 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   const axes = value.axes === undefined ? bodies : value.axes;
   const markers = value.markers === undefined ? true : value.markers;
   const axisM = value.axisM === undefined ? AXIS_M : value.axisM;
+  const finM = value.finM === undefined ? FIN_M : value.finM;
   const markerPx = value.markerPx === undefined ? MARKER_PX : value.markerPx;
   if (typeof origin !== "boolean" || typeof bodies !== "boolean" || typeof axes !== "boolean" || typeof markers !== "boolean") {
     return null;
   }
-  if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(markerPx, MARKER_MIN_PX, MARKER_MAX_PX)) return null;
-  return { contrast, opacity, debug, stream, origin, bodies, axes, markers, axisM, markerPx };
+  if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(finM, AXIS_MIN_M, AXIS_MAX_M)) return null;
+  if (!glyphInRange(markerPx, MARKER_MIN_PX, MARKER_MAX_PX)) return null;
+  return { contrast, opacity, debug, stream, origin, bodies, axes, markers, axisM, finM, markerPx };
 }
 
 function glyphInRange(value: unknown, min: number, max: number): value is number {

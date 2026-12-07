@@ -244,13 +244,11 @@ function paintOverlayRgb(
     }
   }
   for (const fin of overlay.sent.fins) {
-    fillPolygon(rgb, width, height, fin.ribbon, AXIS[fin.name], opacity * 0.3);
+    fillPolygon(rgb, width, height, fin.ribbon, AXIS[fin.name], opacity);
     strokePath(rgb, width, height, fin.ribbon, [255, 255, 255], opacity, ink.px / 2, true);
-    for (const rib of fin.ribs) {
-      strokeLine(rgb, width, height, rib.origin.u, rib.origin.v, rib.tip.u, rib.tip.v, AXIS[fin.name], opacity, ink.spoke / 2);
-    }
   }
   for (const points of overlay.sent.lines) strokePath(rgb, width, height, points, [230, 230, 230], opacity, shaft, false);
+  for (const pixel of overlay.sent.stations) fillCircle(rgb, width, height, pixel.u, pixel.v, ink.radius, [0, 0, 0], opacity);
   for (const pixel of overlay.sent.dots) fillMarked(rgb, width, height, pixel.u, pixel.v, ink.radius, CREAM, opacity);
   for (const triad of overlay.sent.triads) {
     for (const arrow of triad.arrows) strokeArrow(rgb, width, height, triad.origin, arrow.tip, AXIS[arrow.name], opacity, ink.line);

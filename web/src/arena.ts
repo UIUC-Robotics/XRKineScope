@@ -26,8 +26,7 @@ type Rgba = readonly [number, number, number, number];
 
 const ORIGIN_AXIS_M = 0.3;
 const BODY_AXIS_M = 0.05;
-const ROD_AXIS_M = 0.08;
-const ROD_REF_M = 0.3;
+const STATION: Rgba = [0, 0, 0, 1];
 
 const WHITE: Rgba = [1, 1, 1, 1];
 const SENT_CLOUD: Rgba = [0.949, 0.89, 0.541, 1];
@@ -62,7 +61,6 @@ export function arenaSegments(
   layers: ArenaLayers,
   axisM = BODY_AXIS_M,
 ): readonly ArenaSegment[] {
-  const finM = (axisM * ROD_AXIS_M) / ROD_REF_M;
   const segments: ArenaSegment[] = [];
   if (layers.origin) segments.push(...triad([0, 0, 0], [0, 0, 0, 1], ORIGIN_AXIS_M));
   if (layers.markers) {
@@ -108,12 +106,7 @@ export function arenaSegments(
       }
       const line = spans(sample.positions);
       if (line.length >= 6) segments.push({ kind: "lines", color: ROD_LINE, positions: line });
-      for (let index = 0; index < sample.positions.length; index += 1) {
-        const position = sample.positions[index];
-        const rotation = sample.rotations[index];
-        if (!position || !rotation) continue;
-        segments.push(...triad(position, rotation, finM));
-      }
+      pushPoints(segments, STATION, flatPositions(sample.positions));
     }
   }
   return segments;
