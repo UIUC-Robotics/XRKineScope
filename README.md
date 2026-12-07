@@ -6,11 +6,18 @@ The two pictures are screenshots of the running pages. The camera picture is a s
 
 ## What you see
 
-<img src="assets/phone.jpg" alt="Phone page. A lab frame fills the screen. The ID is lab-cam. Take image, Record, and Calibration sit along the bottom." width="640">
+<table>
+  <tr>
+    <td valign="top">
+      <img src="assets/phone.PNG" alt="Phone page. A lab frame fills the screen. The ID is lab-cam. Take image, Record, and Calibration sit along the bottom." height="480">
+    </td>
+    <td valign="top">
+      <img src="assets/desktop.jpg" alt="Desktop page. The phone picture is on the left, with red and green fins and black station dots on the hanging rig. The side panel lists arm_cam1, four saved views, and the layer switches." height="480">
+    </td>
+  </tr>
+</table>
 
 The phone page asks for an ID, then opens the camera. Take image, Record, and Calibration are the controls. The phone picture stays the raw camera.
-
-<img src="assets/desktop.jpg" alt="Desktop page. The phone picture is on the left, with red and green fins and black station dots on the hanging rig. The side panel lists arm_cam1, four saved views, and the layer switches." width="720">
 
 The desktop page shows that picture once a phone is connected. This shot is camera arm_cam1, with body arm_cam1 and four saved views. Data opacity is 52% and background contrast is 100%. Arrows are 5 cm, fins are 3.5 cm, and markers are 4 px. The red and green fins and the black dots are a posture on the ingest socket. Origin draws the world axes. Rigid body markers draws Motive marker sets. Orientation axes draws VRPN poses. Marker positions draws the unlabeled marker cloud. Stream draws points, poses, and rod fins that arrive on the ingest socket. Those switches are on in this shot. Take image and Record ask the selected phone to capture.
 
@@ -53,7 +60,7 @@ Open the printed `http://127.0.0.1:8731` address on this Mac for the desktop pag
 
 Motive NatNet and VRPN addresses live in root `config.ini`. Rod reconstruction keeps its own file at `script/config.ini`.
 
-Phone capture, lens calibration, space sync, pose math, the VR arena, and the ingest WebSocket live in the [wiki](https://github.com/skim0119/XRScope/wiki).
+Phone capture, lens calibration, space sync, pose math, the VR arena, and the ingest WebSocket live in the [wiki](https://github.com/skim0119/XRKineScope/wiki).
 
 ## Tests
 
@@ -81,8 +88,8 @@ The browser test uses a fake camera. It does not need a phone, Motive, or a chec
 
 | Wiki page | Contents |
 | --- | --- |
-| [Phone page](https://github.com/skim0119/XRScope/wiki/Phone-page) | Camera ID, capture, debug glances, checkerboard lens calibration |
-| [VR arena](https://github.com/skim0119/XRScope/wiki/VR-arena) | Headset session, rigid-body origin, overlay controls |
-| [Space sync](https://github.com/skim0119/XRScope/wiki/Space-sync) | Pairing picture clicks with Motive markers on the desktop |
-| [Phone pose](https://github.com/skim0119/XRScope/wiki/Phone-pose) | Extrinsics math, body offset, live projection, VRPN |
-| [Ingest API](https://github.com/skim0119/XRScope/wiki/Ingest-API) | Measurement WebSocket schema and Python / C++ / Rust samples |
+| [Phone page](https://github.com/skim0119/XRKineScope/wiki/Phone-page) | Camera ID, capture, debug glances, checkerboard lens calibration |
+| [VR arena](https://github.com/skim0119/XRKineScope/wiki/VR-arena) | Headset session, rigid-body origin, overlay controls |
+| [Space sync](https://github.com/skim0119/XRKineScope/wiki/Space-sync) | Pairing picture clicks with Motive markers on the desktop |
+| [Phone pose](https://github.com/skim0119/XRKineScope/wiki/Phone-pose) | Extrinsics math, body offset, live projection, VRPN |
+| [Ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) | Measurement WebSocket schema and Python / C++ / Rust samples |

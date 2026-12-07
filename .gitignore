@@ -237,8 +237,9 @@ web/calibration-cache.json.tmp
 web/extrinsic.json
 web/extrinsic.json.tmp
 captures/
-.impeccable
+.impeccable/
 AGENTS.md
+wiki/
 
 legacy/
 .DS_Store
