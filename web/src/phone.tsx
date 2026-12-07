@@ -442,6 +442,21 @@ function PhoneApp() {
     setError(errorText(lastError ?? "The camera request failed."));
   }
 
+  function closeCamera() {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      stopFrameWatch();
+      recorder.stop();
+    }
+    const video = videoRef.current;
+    stopTracks(video);
+    if (video) video.srcObject = null;
+    setReview(null);
+    setPlaying(false);
+    setStatus("Camera off.");
+    if (session.kind === "capturing") dispatch({ type: "leave" });
+  }
+
   async function takeImage() {
     const video = videoRef.current;
     const cache = session.cache;
@@ -836,7 +851,14 @@ function PhoneApp() {
             </button>
           </>
         ) : session.kind === "solving" ? (
-          <p className="status">Solving.</p>
+          <>
+            <p className="status">Solving.</p>
+            {playing ? (
+              <button type="button" onClick={closeCamera}>
+                Camera off
+              </button>
+            ) : null}
+          </>
         ) : session.kind === "capturing" ? (
           <>
             <button type="button" disabled={finding} onClick={() => void collect()}>
@@ -851,6 +873,9 @@ function PhoneApp() {
             <button type="button" disabled={finding} onClick={complete}>
               Complete
             </button>
+            <button type="button" onClick={closeCamera}>
+              Camera off
+            </button>
           </>
         ) : playing ? (
           <>
@@ -862,6 +887,9 @@ function PhoneApp() {
             </button>
             <button type="button" disabled={!loadSettled} onClick={begin}>
               Calibration
+            </button>
+            <button type="button" onClick={closeCamera}>
+              Camera off
             </button>
           </>
         ) : (
