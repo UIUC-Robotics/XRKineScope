@@ -38,6 +38,8 @@ import {
   AXIS_MAX_M,
   AXIS_MIN_M,
   FIN_M,
+  FIN_MAX_M,
+  FIN_MIN_M,
   MARKER_MAX_PX,
   MARKER_MIN_PX,
   MARKER_PX,
@@ -1018,12 +1020,12 @@ function DesktopApp() {
           <label className="tune">
             <span>
               Fins
-              <span>{Math.round(finM * 100)} cm</span>
+              <span>{(finM * 100).toFixed(1)} cm</span>
             </span>
             <input
               type="range"
-              min={AXIS_MIN_M}
-              max={AXIS_MAX_M}
+              min={FIN_MIN_M}
+              max={FIN_MAX_M}
               step="any"
               value={finM}
               onChange={(event) => setFinM(event.target.valueAsNumber)}

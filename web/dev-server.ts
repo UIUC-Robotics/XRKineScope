@@ -632,6 +632,7 @@ function accept(relay: Relay, socket: WebSocket) {
           bindPhone(relay, socket, route.camera ?? `phone-${looseCamera}`);
           if (relay.markerText && socket.readyState === WebSocket.OPEN) socket.send(relay.markerText);
           if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
+          if (relay.look && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(relay.look));
         }
         return;
       }

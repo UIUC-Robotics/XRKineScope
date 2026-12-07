@@ -29,6 +29,21 @@ body,
   background: #000;
 }
 
+.fill {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+/* Holds the camera under the data canvas. The canvas stays untransformed so later draws show on iOS. */
+.camera-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  transform: translateZ(0);
+}
+
 .still {
   position: absolute;
   inset: 0;

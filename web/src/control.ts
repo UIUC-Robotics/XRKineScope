@@ -18,6 +18,8 @@ export const FIN_M = 0.08;
 export const MARKER_PX = 4;
 export const AXIS_MIN_M = 0.02;
 export const AXIS_MAX_M = 2;
+export const FIN_MIN_M = 0.001;
+export const FIN_MAX_M = 0.08;
 export const MARKER_MIN_PX = 1;
 export const MARKER_MAX_PX = 48;
 
@@ -49,7 +51,7 @@ export function scrollGlyphs(
   const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1;
   const raw = (shift && deltaY === 0 ? deltaX : deltaY) * unit;
   if (shift) return { axisM, finM, markerPx: stepGlyph(markerPx, raw, MARKER_MIN_PX, MARKER_MAX_PX) };
-  if (alt) return { axisM, finM: stepGlyph(finM, raw, AXIS_MIN_M, AXIS_MAX_M), markerPx };
+  if (alt) return { axisM, finM: stepGlyph(finM, raw, FIN_MIN_M, FIN_MAX_M), markerPx };
   return { axisM: stepGlyph(axisM, raw, AXIS_MIN_M, AXIS_MAX_M), finM, markerPx };
 }
 
@@ -94,7 +96,7 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   if (typeof origin !== "boolean" || typeof bodies !== "boolean" || typeof axes !== "boolean" || typeof markers !== "boolean") {
     return null;
   }
-  if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(finM, AXIS_MIN_M, AXIS_MAX_M)) return null;
+  if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(finM, FIN_MIN_M, FIN_MAX_M)) return null;
   if (!glyphInRange(markerPx, MARKER_MIN_PX, MARKER_MAX_PX)) return null;
   return { contrast, opacity, debug, stream, origin, bodies, axes, markers, axisM, finM, markerPx };
 }

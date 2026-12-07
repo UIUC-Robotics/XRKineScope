@@ -181,6 +181,44 @@ it("forwards a marker cloud to the desktop", async () => {
   desktop.close();
 });
 
+it("sends picture look changes to a connected phone and to one that joins later", async () => {
+  const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const phone = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  const sockets: WebSocket[] = [desktop, phone];
+  try {
+    const phoneBox = textInbox(phone);
+    desktop.send(JSON.stringify({ role: "desktop" }));
+    phone.send(JSON.stringify({ role: "phone", camera: "look-phone" }));
+    const look = {
+      contrast: 0,
+      opacity: 0.25,
+      debug: false,
+      stream: true,
+      origin: false,
+      bodies: false,
+      axes: false,
+      markers: true,
+      axisM: 0.2,
+      finM: 0.04,
+      markerPx: 9,
+    };
+    desktop.send(JSON.stringify(look));
+    const live = await readUntil(phoneBox, (text) => parseObject(text)?.opacity === 0.25);
+    expect(JSON.parse(live)).toMatchObject(look);
+
+    const late = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+    sockets.push(late);
+    const lateBox = textInbox(late);
+    late.send(JSON.stringify({ role: "phone", camera: "look-phone-late" }));
+    const caught = await readUntil(lateBox, (text) => parseObject(text)?.markerPx === 9);
+    expect(JSON.parse(caught)).toMatchObject(look);
+  } finally {
+    for (const socket of sockets) {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
+    }
+  }
+});
+
 it("drops the first phone when a second tab uses the same camera id", async () => {
   const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
   const desk = textInbox(desktop);
