@@ -417,11 +417,32 @@ async function bakeSavedTake(
   }
   const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
   const temp = join(tmpdir(), `xrk-bake-${Date.now()}${ext}`);
-  const baked = await bakeFrames(raw, temp, paint);
-  if (!baked) return false;
+  const file = cameraPath.slice(cameraPath.lastIndexOf("/") + 1);
+  console.log(`xrkinescope bake ${file}`);
+  let shown = 0;
+  const baked = await bakeFrames(raw, temp, paint, (index, total) => {
+    const now = Date.now();
+    if (now < shown) return;
+    shown = now + 1000;
+    console.log(bakeProgress(file, index, total));
+  });
+  if (!baked) {
+    console.log(`xrkinescope bake ${file} failed`);
+    return false;
+  }
   await copyFile(temp, cameraPath);
   await rm(temp, { force: true });
+  console.log(`xrkinescope bake ${file} done`);
   return true;
+}
+
+function bakeProgress(file: string, index: number, total: number): string {
+  const done = index + 1;
+  if (!(total > 0)) return `xrkinescope bake ${file} ${done}`;
+  const pct = Math.min(100, Math.round((done / total) * 100));
+  const slots = 20;
+  const filled = Math.min(slots, Math.round((pct / 100) * slots));
+  return `xrkinescope bake ${file} [${"#".repeat(filled)}${"-".repeat(slots - filled)}] ${pct}% ${done}/${total}`;
 }
 
 function jsonPathFor(cameraPath: string): string {
