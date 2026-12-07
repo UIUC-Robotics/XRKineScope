@@ -66,7 +66,7 @@ function PhoneApp() {
   const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
   cameraRef.current = cameraId ?? "";
-  const commands = useRef<(command: "photo" | "record") => void>(() => undefined);
+  const commands = useRef<(command: "photo" | "record" | "record_start" | "record_stop") => void>(() => undefined);
   const [session, dispatch] = useReducer(reduceApp, initialSession);
   const cacheRef = useRef(session.cache);
   cacheRef.current = session.cache;
@@ -627,13 +627,20 @@ function PhoneApp() {
     }
   }
 
-  async function toggleRecord() {
+  function isRecording(): boolean {
     const current = recorderRef.current;
-    if (current && current.state !== "inactive") {
-      stopFrameWatch();
-      current.stop();
-      return;
-    }
+    return current !== null && current.state !== "inactive";
+  }
+
+  function stopRecord() {
+    const current = recorderRef.current;
+    if (!current || current.state === "inactive") return;
+    stopFrameWatch();
+    current.stop();
+  }
+
+  async function startRecord() {
+    if (isRecording()) return;
     const video = videoRef.current;
     const cache = session.cache;
     if (!video || !cache) {
@@ -686,6 +693,11 @@ function PhoneApp() {
     }
     watchFrames(video, stamps);
     tell({ recording: true, date: startedDate, takeId });
+  }
+
+  async function toggleRecord() {
+    if (isRecording()) stopRecord();
+    else await startRecord();
   }
 
   function watchFrames(video: HTMLVideoElement, stamps: FrameStamp[]) {
@@ -857,6 +869,8 @@ function PhoneApp() {
 
   commands.current = (command) => {
     if (command === "photo") void takeImage();
+    else if (command === "record_start") void startRecord();
+    else if (command === "record_stop") stopRecord();
     else void toggleRecord();
   };
 

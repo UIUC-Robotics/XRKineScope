@@ -28,7 +28,7 @@ import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./
 import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
-import { textRoute, type PictureLook } from "./src/control";
+import { textRoute, type CaptureCommand, type PictureLook } from "./src/control";
 import { dateForMediaTime, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
@@ -265,6 +265,18 @@ async function route(
   }
   if (path === "/api/takes" && req.method === "POST") {
     await putTake(req, res, ctx.relay);
+    return;
+  }
+  if (path === "/api/recording" && req.method === "GET") {
+    sendJson(res, 200, recordingStatus(ctx.relay, camera));
+    return;
+  }
+  if (path === "/api/recording/start" && req.method === "POST") {
+    await postRecording(req, res, ctx.relay, "record_start", camera);
+    return;
+  }
+  if (path === "/api/recording/stop" && req.method === "POST") {
+    await postRecording(req, res, ctx.relay, "record_stop", camera);
     return;
   }
   sendJson(res, 404, { error: "not found" });
@@ -659,14 +671,7 @@ function accept(relay: Relay, socket: WebSocket) {
       }
       if (route.kind === "command") {
         if (route.look) rememberLook(relay, route.look);
-        const outbound = JSON.stringify(route.look ? { ...route.look, command: route.command } : { command: route.command });
-        let sent = false;
-        for (const [phone, link] of relay.phones) {
-          if (route.camera && link.camera !== route.camera) continue;
-          if (phone.readyState !== WebSocket.OPEN) continue;
-          phone.send(outbound);
-          sent = true;
-        }
+        const sent = sendPhoneCommand(relay, route.command, route.camera, route.look);
         if (!sent && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ status: "The phone is not connected." }));
         }
@@ -752,18 +757,131 @@ function bindPhone(relay: Relay, socket: WebSocket, camera: string) {
 }
 
 function sendRoster(relay: Relay) {
-  const cameras: { id: string; recording: boolean }[] = [];
-  const seen = new Set<string>();
-  for (const link of relay.phones.values()) {
-    if (seen.has(link.camera)) continue;
-    seen.add(link.camera);
-    cameras.push({ id: link.camera, recording: link.recording });
-  }
-  const text = JSON.stringify({ cameras });
+  const text = JSON.stringify({ cameras: linkedCameras(relay).map(({ id, recording }) => ({ id, recording })) });
   for (const desktop of relay.desktops) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(text);
   }
+}
+
+function linkedCameras(relay: Relay): { id: string; recording: boolean; takeId: string | null }[] {
+  const cameras: { id: string; recording: boolean; takeId: string | null }[] = [];
+  const seen = new Set<string>();
+  for (const link of relay.phones.values()) {
+    if (seen.has(link.camera)) continue;
+    seen.add(link.camera);
+    cameras.push({ id: link.camera, recording: link.recording, takeId: link.takeId });
+  }
+  return cameras;
+}
+
+function recordingStatus(relay: Relay, camera: string | null): {
+  serverDate: number;
+  cameras: { id: string; recording: boolean; takeId: string | null }[];
+  camera: string | null;
+  recording: boolean | null;
+  takeId: string | null;
+} {
+  const cameras = linkedCameras(relay);
+  const picked = camera ? cameras.find((item) => item.id === camera) : cameras.length === 1 ? cameras[0] : undefined;
+  return {
+    serverDate: Date.now(),
+    cameras,
+    camera: picked?.id ?? camera,
+    recording: picked ? picked.recording : null,
+    takeId: picked?.takeId ?? null,
+  };
+}
+
+async function postRecording(
+  req: IncomingMessage,
+  res: ServerResponse,
+  relay: Relay,
+  command: "record_start" | "record_stop",
+  queryCamera: string | null,
+): Promise<void> {
+  const bodyCamera = await readRecordingCamera(req);
+  if (bodyCamera === false) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
+  if (queryCamera && bodyCamera && queryCamera !== bodyCamera) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
+  const requested = queryCamera ?? bodyCamera;
+  const linked = linkedCameras(relay);
+  const target = requested
+    ? linked.find((item) => item.id === requested)
+    : linked.length === 1
+      ? linked[0]
+      : undefined;
+  if (!target) {
+    sendJson(res, requested ? 404 : 409, {
+      error: requested ? "phone not connected" : linked.length === 0 ? "phone not connected" : "camera required",
+      serverDate: Date.now(),
+      cameras: linked,
+    });
+    return;
+  }
+  const wantRecord = command === "record_start";
+  if (target.recording === wantRecord) {
+    sendJson(res, 200, {
+      ok: true,
+      changed: false,
+      command,
+      camera: target.id,
+      recording: target.recording,
+      takeId: target.takeId,
+      serverDate: Date.now(),
+      cameras: linked,
+    });
+    return;
+  }
+  const serverDate = Date.now();
+  const sent = sendPhoneCommand(relay, command, target.id, relay.look);
+  if (!sent) {
+    sendJson(res, 404, { error: "phone not connected", serverDate, cameras: linkedCameras(relay) });
+    return;
+  }
+  sendJson(res, 200, {
+    ok: true,
+    changed: true,
+    command,
+    camera: target.id,
+    recording: target.recording,
+    takeId: target.takeId,
+    serverDate,
+    cameras: linkedCameras(relay),
+  });
+}
+
+async function readRecordingCamera(req: IncomingMessage): Promise<string | null | false> {
+  const length = Number(req.headers["content-length"] ?? 0);
+  if (!Number.isFinite(length) || length <= 0) return null;
+  const body = await readBody(req);
+  if (body.length === 0) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(body.toString("utf8"));
+  } catch {
+    return false;
+  }
+  if (!isRecord(value)) return false;
+  if (value.camera === undefined) return null;
+  return parseCameraId(value.camera) ?? false;
+}
+
+function sendPhoneCommand(relay: Relay, command: CaptureCommand, camera: string | null, look: PictureLook | null): boolean {
+  const outbound = JSON.stringify(look ? { ...look, command } : { command });
+  let sent = false;
+  for (const [phone, link] of relay.phones) {
+    if (camera && link.camera !== camera) continue;
+    if (phone.readyState !== WebSocket.OPEN) continue;
+    phone.send(outbound);
+    sent = true;
+  }
+  return sent;
 }
 
 function acceptMarkers(relay: Relay, socket: WebSocket) {

@@ -20,6 +20,18 @@ it("forwards a desktop capture command to the phone", () => {
     camera: "phone-a",
     look: null,
   });
+  expect(textRoute("desktop", JSON.stringify({ command: "record_start", camera: "phone-a" }))).toEqual({
+    kind: "command",
+    command: "record_start",
+    camera: "phone-a",
+    look: null,
+  });
+  expect(textRoute("desktop", JSON.stringify({ command: "record_stop" }))).toEqual({
+    kind: "command",
+    command: "record_stop",
+    camera: null,
+    look: null,
+  });
   expect(
     textRoute("desktop", JSON.stringify({ command: "photo", camera: "phone-a", contrast: 0, opacity: 1, debug: true, stream: false })),
   ).toEqual({

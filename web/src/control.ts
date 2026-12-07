@@ -1,6 +1,6 @@
 import { parseCameraId } from "./cameras";
 
-export type CaptureCommand = "photo" | "record";
+export type CaptureCommand = "photo" | "record" | "record_start" | "record_stop";
 
 export type CameraLink = { readonly id: string; readonly recording: boolean };
 
@@ -150,7 +150,14 @@ export function parseLook(text: string): PictureLook | null {
 export function parseCommand(text: string): { command: CaptureCommand; camera: string | null; look: PictureLook | null } | null {
   const value = readObject(text);
   if (!value) return null;
-  if (value.command !== "photo" && value.command !== "record") return null;
+  if (
+    value.command !== "photo" &&
+    value.command !== "record" &&
+    value.command !== "record_start" &&
+    value.command !== "record_stop"
+  ) {
+    return null;
+  }
   const hasLook = "contrast" in value || "opacity" in value || "debug" in value || "stream" in value;
   const look = hasLook ? readLook(value) : null;
   if (hasLook && !look) return null;
