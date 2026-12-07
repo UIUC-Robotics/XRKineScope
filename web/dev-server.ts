@@ -32,6 +32,7 @@ import { textRoute, type CaptureCommand, type PictureLook } from "./src/control"
 import { dateForMediaTime, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
+import { iniValue, parseIni, type IniSections } from "./src/ini";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -44,6 +45,24 @@ const extrinsicTmpPath = join(stateRoot, "extrinsic.json.tmp");
 const camerasPath = join(stateRoot, "cameras.json");
 const camerasTmpPath = join(stateRoot, "cameras.json.tmp");
 const capturesDir = process.env.XRK_DATA_DIR?.trim() ? join(stateRoot, "captures") : join(repoRoot, "captures");
+const rootConfigPath = join(repoRoot, "config.ini");
+
+let rootConfig: IniSections | null = null;
+
+function loadRootConfig(): IniSections {
+  if (rootConfig) return rootConfig;
+  try {
+    rootConfig = parseIni(readFileSync(rootConfigPath, "utf8"));
+  } catch {
+    rootConfig = {};
+  }
+  return rootConfig;
+}
+
+function configString(section: string, key: string, fallback: string): string {
+  const fromIni = iniValue(loadRootConfig(), section, key);
+  return fromIni === undefined ? fallback : fromIni;
+}
 
 export function httpPort(): number {
   return Number(process.env.XRK_PORT || 8731);
@@ -55,6 +74,23 @@ export function tlsPort(): number {
 
 export function ingestPort(): number {
   return Number(process.env.XRK_INGEST_PORT || 8733);
+}
+
+export function natnetGroup(): string {
+  return process.env.XRK_NATNET_GROUP?.trim() || configString("natnet", "group", "239.255.42.99");
+}
+
+export function natnetPort(): number {
+  return Number(process.env.XRK_NATNET_PORT || configString("natnet", "port", "1511"));
+}
+
+export function vrpnHost(): string {
+  if (process.env.XRK_VRPN_HOST !== undefined) return process.env.XRK_VRPN_HOST.trim();
+  return configString("vrpn", "host", "").trim();
+}
+
+export function vrpnPort(): string {
+  return process.env.XRK_VRPN_PORT?.trim() || configString("vrpn", "port", "3883");
 }
 
 type TakeLog = {
@@ -118,7 +154,7 @@ export function xrkDev(): Plugin {
         const port = typeof bound === "object" && bound ? bound.port : httpPort();
         console.log(`xrkinescope http://127.0.0.1:${port}`);
         let vrpn: ChildProcess | null = null;
-        const configuredHost = process.env.XRK_VRPN_HOST?.trim() ?? "";
+        const configuredHost = vrpnHost();
         const natnet = listenNatNet(relay, (host) => {
           if (vrpn || configuredHost) return;
           vrpn = listenVrpn(relay, host);
@@ -902,9 +938,6 @@ function acceptMarkers(relay: Relay, socket: WebSocket) {
   socket.on("error", drop);
 }
 
-const NATNET_GROUP = "239.255.42.99";
-const NATNET_PORT = 1511;
-
 // Node's own UDP socket is refused by macOS local-network privacy (EHOSTUNREACH). A python3 child is allowed and forwards one frame each 1/60 s.
 const NATNET_LISTENER = `
 import base64, socket, sys, time
@@ -935,7 +968,9 @@ while True:
 `;
 
 function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProcess {
-  const child = spawn("python3", ["-c", NATNET_LISTENER, NATNET_GROUP, String(NATNET_PORT), ...lanAddresses()], {
+  const group = natnetGroup();
+  const port = natnetPort();
+  const child = spawn("python3", ["-c", NATNET_LISTENER, group, String(port), ...lanAddresses()], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let reported = false;
@@ -966,7 +1001,7 @@ function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProces
   child.on("error", (error) => {
     console.log(`xrkinescope natnet unavailable: ${error.message}`);
   });
-  console.log("xrkinescope natnet listening");
+  console.log(`xrkinescope natnet ${group}:${port}`);
   return child;
 }
 
@@ -985,7 +1020,7 @@ const VRPN_STALE_MS = 500;
 const LIVE_POSE_MS = 16;
 
 function listenVrpn(relay: Relay, host: string): ChildProcess {
-  const port = process.env.XRK_VRPN_PORT?.trim() || "3883";
+  const port = vrpnPort();
   const child = spawn("python3", [vrpnScript, host, port], { stdio: ["ignore", "pipe", "pipe"] });
   const session = new VrpnSession();
   const seen = new Map<string, number>();
