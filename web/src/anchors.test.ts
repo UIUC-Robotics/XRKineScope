@@ -143,9 +143,9 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
   let positiveXZ = false;
   let positiveYZ = false;
   for (const line of grid.lines) {
-    expect(line).toHaveLength(2);
-    const start = line[0];
-    const end = line[1];
+    expect(line.points).toHaveLength(2);
+    const start = line.points[0];
+    const end = line.points[1];
     if (!start || !end) continue;
     const a = worldAt(worlds, start);
     const b = worldAt(worlds, end);
@@ -155,6 +155,7 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
       expect(b[0]).toBeLessThanOrEqual(1e-6);
       expect(a[1]).toBeLessThanOrEqual(1e-6);
       expect(b[1]).toBeLessThanOrEqual(1e-6);
+      expect(line.polarity).toBe("negative");
       negativeXY = true;
     }
     const xz = Math.abs(a[1]) <= 1e-6 && Math.abs(b[1]) <= 1e-6 && (a[0] > 1e-6 || b[0] > 1e-6 || a[2] > 1e-6 || b[2] > 1e-6);
@@ -163,6 +164,7 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
       expect(b[0]).toBeGreaterThanOrEqual(-1e-6);
       expect(a[2]).toBeGreaterThanOrEqual(-1e-6);
       expect(b[2]).toBeGreaterThanOrEqual(-1e-6);
+      expect(line.polarity).toBe("positive");
       if (a[0] > 0 && b[0] > 0 && (a[2] > 0 || b[2] > 0)) positiveXZ = true;
     }
     const yz = Math.abs(a[0]) <= 1e-6 && Math.abs(b[0]) <= 1e-6 && (a[1] > 1e-6 || b[1] > 1e-6 || a[2] > 1e-6 || b[2] > 1e-6);
@@ -171,6 +173,7 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
       expect(b[1]).toBeGreaterThanOrEqual(-1e-6);
       expect(a[2]).toBeGreaterThanOrEqual(-1e-6);
       expect(b[2]).toBeGreaterThanOrEqual(-1e-6);
+      expect(line.polarity).toBe("positive");
       if (a[1] > 0 && b[1] > 0 && (a[2] > 0 || b[2] > 0)) positiveYZ = true;
     }
     if (a[1] === -1 && b[1] === -1 && a[2] === 0 && b[2] === 0) {
@@ -182,6 +185,8 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
   expect(positiveXZ).toBe(true);
   expect(positiveYZ).toBe(true);
   expect(along.size).toBeGreaterThan(2);
+  expect(grid.lines.some((line) => line.polarity === "positive")).toBe(true);
+  expect(grid.lines.some((line) => line.polarity === "negative")).toBe(true);
 
   expect(grid.tags.map((tag) => tag.text)).toEqual(expect.arrayContaining(["1", "2"]));
   expect(grid.tags.some((tag) => tag.text === "0")).toBe(false);
@@ -195,12 +200,21 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
   }
 });
 
+it("defaults the cartesian grid to a 10 m reach", () => {
+  const { worlds, place } = trackPlace();
+  cartesianGrid(lens, pose, place);
+  expect(worlds.some((point) => Math.abs(point[0]) >= 9.9 || Math.abs(point[1]) >= 9.9 || Math.abs(point[2]) >= 9.9)).toBe(
+    true,
+  );
+  expect(worlds.every((point) => inCartesian(point, 10))).toBe(true);
+});
+
 it("draws cylinder rings on the floor and meter ticks on the Y and Z axes", () => {
   const { worlds, place } = trackPlace();
   const grid = cylinderGrid(lens, pose, place, 2, 1);
   const circles = grid.lines.filter((line) => {
-    const start = line[0];
-    const end = line[1];
+    const start = line.points[0];
+    const end = line.points[1];
     if (!start || !end) return false;
     const a = worldAt(worlds, start);
     const b = worldAt(worlds, end);
@@ -208,14 +222,16 @@ it("draws cylinder rings on the floor and meter ticks on the Y and Z axes", () =
     const right = Math.hypot(b[0], b[2]);
     return Math.abs(a[1]) <= 1e-6 && Math.abs(b[1]) <= 1e-6 && Math.abs(left - right) <= 1e-6 && left > 0.5;
   });
-  const radii = new Set(circles.map((line) => Math.round(Math.hypot(worldAt(worlds, line[0]!)[0], worldAt(worlds, line[0]!)[2]))));
+  const radii = new Set(
+    circles.map((line) => Math.round(Math.hypot(worldAt(worlds, line.points[0]!)[0], worldAt(worlds, line.points[0]!)[2]))),
+  );
   expect(radii).toEqual(new Set([1, 2]));
-  expect(circles.some((line) => worldAt(worlds, line[0]!)[0] > 0 && worldAt(worlds, line[0]!)[2] > 0)).toBe(true);
-  expect(circles.some((line) => worldAt(worlds, line[0]!)[0] < 0 && worldAt(worlds, line[0]!)[2] < 0)).toBe(true);
+  expect(circles.some((line) => worldAt(worlds, line.points[0]!)[0] > 0 && worldAt(worlds, line.points[0]!)[2] > 0)).toBe(true);
+  expect(circles.some((line) => worldAt(worlds, line.points[0]!)[0] < 0 && worldAt(worlds, line.points[0]!)[2] < 0)).toBe(true);
   let longest = 0;
   for (const line of circles) {
-    const a = worldAt(worlds, line[0]!);
-    const b = worldAt(worlds, line[1]!);
+    const a = worldAt(worlds, line.points[0]!);
+    const b = worldAt(worlds, line.points[1]!);
     longest = Math.max(longest, Math.hypot(a[0] - b[0], a[2] - b[2]));
   }
   expect(longest).toBeLessThan(0.5);

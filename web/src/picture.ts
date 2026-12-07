@@ -8,6 +8,7 @@ import {
   rigidBodyName,
   scaledLens,
   type Extrinsic,
+  type GridStroke,
   type Lens,
   type Marker,
   type Pixel,
@@ -63,14 +64,18 @@ export type OverlayDraw = {
   readonly axes: ReturnType<typeof originAxes>;
   readonly bodies: readonly BodyMark[];
   readonly sent: SentDraw;
-  readonly grid: readonly (readonly Pixel[])[];
+  readonly grid: readonly GridStroke[];
   readonly caption: string | null;
   readonly tags: readonly OverlayTag[];
 };
 
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
-const GRID_COLOR = "#8a9098";
+const GRID_COLOR = {
+  positive: "#aeb6c0",
+  negative: "#6e757e",
+  neutral: "#8a9098",
+} as const;
 const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
 const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [], stations: [] };
 
@@ -103,7 +108,7 @@ export function projectOverlay(
   const body = extrinsic?.body ?? null;
   const inVolume = body !== null && poseForBody(samples, body) !== null;
   let axes = look.origin && inVolume ? originAxes(lens, pose, place) : null;
-  let grid: readonly (readonly Pixel[])[] = [];
+  let grid: GridStroke[] = [];
   let caption: string | null = null;
   let tags: OverlayTag[] = [];
   if (look.debug && look.stream) {
@@ -132,7 +137,7 @@ export function projectOverlay(
     );
     sent = joinSent(sent, fixtures);
     if (!axes) axes = originAxes(lens, pose, place);
-    grid = floorGrid(lens, pose, place);
+    grid = floorGrid(lens, pose, place).map((points) => ({ points, polarity: "neutral" as const }));
   }
   if (fitted && inVolume && look.gridCartesian) {
     const drawn = cartesianGrid(lens, pose, place);
@@ -220,10 +225,10 @@ export function paintOverlay(
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.fillStyle = "#eceae4";
-  if (overlay.grid.length > 0) {
-    ctx.strokeStyle = GRID_COLOR;
-    ctx.lineWidth = px;
-    for (const points of overlay.grid) strokePath(ctx, points);
+  ctx.lineWidth = px;
+  for (const stroke of overlay.grid) {
+    ctx.strokeStyle = GRID_COLOR[stroke.polarity];
+    strokePath(ctx, stroke.points);
   }
   for (const pixel of overlay.dots) fillDot(ctx, pixel, radius);
   drawBodies(ctx, overlay.bodies, px, radius);

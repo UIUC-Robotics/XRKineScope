@@ -234,12 +234,15 @@ function snapGrid(value: number, step: number): number {
   return Math.round(value / step) * step;
 }
 
-const GRID_EXTENT_M = 2;
+const CARTESIAN_EXTENT_M = 10;
+const CYLINDER_EXTENT_M = 2;
 const GRID_STEP_M = 1;
 const GRID_SPLIT_M = 0.5;
 const TICK_M = 0.08;
 const LABEL_M = 0.14;
 const DIAG = Math.SQRT1_2;
+
+export type GridPolarity = "positive" | "negative" | "neutral";
 
 export type GridTag = {
   readonly text: string;
@@ -247,8 +250,13 @@ export type GridTag = {
   readonly at: Pixel;
 };
 
+export type GridStroke = {
+  readonly points: readonly Pixel[];
+  readonly polarity: GridPolarity;
+};
+
 export type ReferenceGrid = {
-  readonly lines: readonly (readonly Pixel[])[];
+  readonly lines: readonly GridStroke[];
   readonly tags: readonly GridTag[];
 };
 
@@ -266,18 +274,19 @@ type LatticePlane = {
   readonly vMin: number;
   readonly vMax: number;
   readonly skipU: number | null;
+  readonly polarity: "positive" | "negative";
 };
 
 function xyNegative(extent: number): LatticePlane {
-  return { uAxis: 0, vAxis: 1, uMin: -extent, uMax: 0, vMin: -extent, vMax: 0, skipU: null };
+  return { uAxis: 0, vAxis: 1, uMin: -extent, uMax: 0, vMin: -extent, vMax: 0, skipU: null, polarity: "negative" };
 }
 
 function xzPositive(extent: number): LatticePlane {
-  return { uAxis: 0, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: null };
+  return { uAxis: 0, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: null, polarity: "positive" };
 }
 
 function yzPositive(extent: number): LatticePlane {
-  return { uAxis: 1, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: 0 };
+  return { uAxis: 1, vAxis: 2, uMin: 0, uMax: extent, vMin: 0, vMax: extent, skipU: 0, polarity: "positive" };
 }
 
 function floorRingPoint(radius: number, angle: number): Vec3 {
@@ -296,11 +305,11 @@ export function cartesianGrid(
   lens: Lens,
   pose: Rigid,
   place: PlacePoint = project,
-  extentM = GRID_EXTENT_M,
+  extentM = CARTESIAN_EXTENT_M,
   stepM = GRID_STEP_M,
 ): ReferenceGrid {
   if (!gridSpan(extentM, stepM)) return EMPTY_REFERENCE;
-  const lines: Pixel[][] = [];
+  const lines: GridStroke[] = [];
   const tags: GridTag[] = [];
   const split = Math.min(stepM, GRID_SPLIT_M);
   addLattice(lines, lens, pose, place, xyNegative(extentM), stepM, split);
@@ -308,11 +317,11 @@ export function cartesianGrid(
   addLattice(lines, lens, pose, place, yzPositive(extentM), stepM, split);
   for (const mark of meterMarks(extentM, stepM)) {
     const label = Math.round(mark / stepM);
-    addMeterTick(lines, tags, lens, pose, place, [-mark, 0, 0], [DIAG, -DIAG, 0], label);
-    addMeterTick(lines, tags, lens, pose, place, [mark, 0, 0], [-DIAG, 0, DIAG], label);
-    addMeterTick(lines, tags, lens, pose, place, [0, -mark, 0], [-DIAG, DIAG, 0], label);
-    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, -DIAG, DIAG], label);
-    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [DIAG, 0, -DIAG], label);
+    addMeterTick(lines, tags, lens, pose, place, [-mark, 0, 0], [DIAG, -DIAG, 0], label, "negative");
+    addMeterTick(lines, tags, lens, pose, place, [mark, 0, 0], [-DIAG, 0, DIAG], label, "positive");
+    addMeterTick(lines, tags, lens, pose, place, [0, -mark, 0], [-DIAG, DIAG, 0], label, "negative");
+    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, -DIAG, DIAG], label, "positive");
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [DIAG, 0, -DIAG], label, "positive");
   }
   return { lines, tags };
 }
@@ -321,22 +330,22 @@ export function cylinderGrid(
   lens: Lens,
   pose: Rigid,
   place: PlacePoint = project,
-  extentM = GRID_EXTENT_M,
+  extentM = CYLINDER_EXTENT_M,
   stepM = GRID_STEP_M,
 ): ReferenceGrid {
   if (!gridSpan(extentM, stepM)) return EMPTY_REFERENCE;
-  const lines: Pixel[][] = [];
+  const lines: GridStroke[] = [];
   const tags: GridTag[] = [];
   const split = Math.min(stepM, GRID_SPLIT_M);
   for (const mark of meterMarks(extentM, stepM)) {
     const label = Math.round(mark / stepM);
     addFloorRing(lines, lens, pose, place, mark, split);
-    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [1, 0, 0], label);
-    addMeterTick(lines, tags, lens, pose, place, [0, 0, -mark], [1, 0, 0], label);
-    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, 0, 1], label);
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, mark], [1, 0, 0], label, "neutral");
+    addMeterTick(lines, tags, lens, pose, place, [0, 0, -mark], [1, 0, 0], label, "neutral");
+    addMeterTick(lines, tags, lens, pose, place, [0, mark, 0], [0, 0, 1], label, "neutral");
   }
-  pushRun(lines, lens, pose, place, axisZ, -extentM, extentM, split);
-  pushRun(lines, lens, pose, place, heightY, 0, extentM, split);
+  pushRun(lines, lens, pose, place, axisZ, -extentM, extentM, split, "neutral");
+  pushRun(lines, lens, pose, place, heightY, 0, extentM, split, "neutral");
   return { lines, tags };
 }
 
@@ -359,7 +368,7 @@ function meterStops(min: number, max: number, step: number): number[] {
 }
 
 function addLattice(
-  lines: Pixel[][],
+  lines: GridStroke[],
   lens: Lens,
   pose: Rigid,
   place: PlacePoint,
@@ -369,15 +378,35 @@ function addLattice(
 ): void {
   for (const u of meterStops(plane.uMin, plane.uMax, step)) {
     if (plane.skipU !== null && Math.abs(u - plane.skipU) <= step * 1e-6) continue;
-    pushRun(lines, lens, pose, place, (v) => planePoint(plane.uAxis, plane.vAxis, u, v), plane.vMin, plane.vMax, split);
+    pushRun(
+      lines,
+      lens,
+      pose,
+      place,
+      (v) => planePoint(plane.uAxis, plane.vAxis, u, v),
+      plane.vMin,
+      plane.vMax,
+      split,
+      plane.polarity,
+    );
   }
   for (const v of meterStops(plane.vMin, plane.vMax, step)) {
-    pushRun(lines, lens, pose, place, (u) => planePoint(plane.uAxis, plane.vAxis, u, v), plane.uMin, plane.uMax, split);
+    pushRun(
+      lines,
+      lens,
+      pose,
+      place,
+      (u) => planePoint(plane.uAxis, plane.vAxis, u, v),
+      plane.uMin,
+      plane.uMax,
+      split,
+      plane.polarity,
+    );
   }
 }
 
 function addFloorRing(
-  lines: Pixel[][],
+  lines: GridStroke[],
   lens: Lens,
   pose: Rigid,
   place: PlacePoint,
@@ -390,12 +419,12 @@ function addFloorRing(
     const a1 = (2 * Math.PI * (index + 1)) / count;
     const start = place(lens, pose, floorRingPoint(radius, a0));
     const end = place(lens, pose, floorRingPoint(radius, a1));
-    if (start && end) lines.push([start, end]);
+    if (start && end) lines.push({ points: [start, end], polarity: "neutral" });
   }
 }
 
 function addMeterTick(
-  lines: Pixel[][],
+  lines: GridStroke[],
   tags: GridTag[],
   lens: Lens,
   pose: Rigid,
@@ -403,16 +432,17 @@ function addMeterTick(
   at: Vec3,
   dir: Vec3,
   meters: number,
+  polarity: GridPolarity,
 ): void {
   const tip = place(lens, pose, at);
   const head = place(lens, pose, move(at, dir, TICK_M));
   const textAt = place(lens, pose, move(at, dir, LABEL_M));
-  if (tip && head) lines.push([tip, head]);
+  if (tip && head) lines.push({ points: [tip, head], polarity });
   if (tip && textAt) tags.push({ text: String(meters), tip, at: textAt });
 }
 
 function pushRun(
-  lines: Pixel[][],
+  lines: GridStroke[],
   lens: Lens,
   pose: Rigid,
   place: PlacePoint,
@@ -420,6 +450,7 @@ function pushRun(
   from: number,
   to: number,
   split: number,
+  polarity: GridPolarity,
 ): void {
   const span = to - from;
   const count = Math.max(1, Math.round(Math.abs(span) / split));
@@ -427,7 +458,7 @@ function pushRun(
   for (let index = 0; index < count; index += 1) {
     const start = place(lens, pose, at(from + piece * index));
     const end = place(lens, pose, at(from + piece * (index + 1)));
-    if (start && end) lines.push([start, end]);
+    if (start && end) lines.push({ points: [start, end], polarity });
   }
 }
 
