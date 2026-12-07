@@ -7,6 +7,18 @@ export type VrpnPose = {
   readonly rotation: readonly [number, number, number, number];
 };
 
+// A repeated packet, including the same rotation with the quaternion sign flipped, is not a new pose.
+export function poseMoved(previous: VrpnPose, next: VrpnPose): boolean {
+  const from = previous.position;
+  const to = next.position;
+  if (from[0] !== to[0] || from[1] !== to[1] || from[2] !== to[2]) return true;
+  const left = previous.rotation;
+  const right = next.rotation;
+  const same = left[0] === right[0] && left[1] === right[1] && left[2] === right[2] && left[3] === right[3];
+  const flipped = left[0] === -right[0] && left[1] === -right[1] && left[2] === -right[2] && left[3] === -right[3];
+  return !same && !flipped;
+}
+
 export class VrpnSession {
   private types = new Map<number, string>();
   private senders = new Map<number, string>();
