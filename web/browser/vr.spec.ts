@@ -30,7 +30,7 @@ test("sliders and scroll set the arrow length and the marker size", async ({ pag
 
 test("the desktop VR arena control is disabled", async ({ page }) => {
   await page.goto("/");
-  const arena = page.getByRole("button", { name: "VR arena" });
+  const arena = page.getByRole("button", { name: "VR arena (WIP)" });
   await expect(arena).toBeVisible();
   await expect(arena).toBeDisabled();
 });

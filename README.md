@@ -88,7 +88,7 @@ On a headset, open the same `https` address printed for the phone. When that bro
 
 Pick the rigid body taped to the headset. **Enter arena** starts the view once that body's VRPN pose has arrived. The body origin is the view origin. Motive is Y-up meters, and the headset floor uses that up axis. The view draws Origin, Rigid bodies, Marker positions, and Stream. A sample with frame `camera` is left out. **Arrows** sets the orientation axes. A posture is a centerline with a black dot at each station, and **Markers** sets that dot and the marker size. Markers start at 8 px. Scrolling the page moves **Arrows**. Shift-scroll moves **Markers**.
 
-On a desktop browser with a headset attached, open `/vr.html`. The desktop **VR arena** control is disabled for now.
+On a desktop browser with a headset attached, open `/vr.html`. The desktop **VR arena (WIP)** control is disabled for now.
 
 ## Pair anchors on the computer
 

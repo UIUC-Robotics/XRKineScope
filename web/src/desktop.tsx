@@ -919,7 +919,7 @@ function DesktopApp() {
           Hide panel
         </button>
         <button type="button" disabled>
-          VR arena
+          VR arena (WIP)
         </button>
         <p className="count">Cameras</p>
         {links.length === 0 ? (
