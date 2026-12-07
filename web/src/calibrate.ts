@@ -27,7 +27,7 @@ export function calibrationButtons(controls: CalibrationControls): CalibrationBu
   return {
     undo: ready && circles,
     reset: ready && (circles || controls.picking),
-    cancel: controls.frozen && controls.lens,
+    cancel: controls.frozen,
     calibrate: ready && controls.circles >= MIN_ANCHORS,
     dropView: controls.views > 0 && !controls.matching,
     ok: ready && controls.picking && controls.bodyChosen,

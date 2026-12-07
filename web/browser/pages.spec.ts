@@ -37,7 +37,7 @@ test("the desktop waits for a phone and refuses a shutter with none connected", 
   await expect(page.getByRole("switch", { name: "Stream" })).toBeChecked();
   const opacity = page.getByRole("slider", { name: /Data opacity/ });
   const contrast = page.getByRole("slider", { name: /Background contrast/ });
-  await expect(opacity).toHaveValue("1");
+  await expect(opacity).toHaveValue("0.8");
   await expect(contrast).toHaveValue("1");
   await opacity.fill("0.5");
   await expect(page.getByRole("slider", { name: "Data opacity 50%" })).toHaveValue("0.5");
