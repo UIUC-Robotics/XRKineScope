@@ -33,6 +33,8 @@ export type PictureLook = {
   readonly bodies: boolean;
   readonly axes: boolean;
   readonly markers: boolean;
+  readonly gridCartesian: boolean;
+  readonly gridCylinder: boolean;
   readonly axisM: number;
   readonly finM: number;
   readonly markerPx: number;
@@ -92,6 +94,8 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   const bodies = value.bodies === undefined ? true : value.bodies;
   const axes = value.axes === undefined ? bodies : value.axes;
   const markers = value.markers === undefined ? true : value.markers;
+  const gridCartesian = value.gridCartesian === undefined ? false : value.gridCartesian;
+  const gridCylinder = value.gridCylinder === undefined ? false : value.gridCylinder;
   const axisM = value.axisM === undefined ? AXIS_M : value.axisM;
   const finM = value.finM === undefined ? FIN_M : value.finM;
   const markerPx = value.markerPx === undefined ? MARKER_PX : value.markerPx;
@@ -100,13 +104,30 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
     typeof origin !== "boolean" ||
     typeof bodies !== "boolean" ||
     typeof axes !== "boolean" ||
-    typeof markers !== "boolean"
+    typeof markers !== "boolean" ||
+    typeof gridCartesian !== "boolean" ||
+    typeof gridCylinder !== "boolean"
   ) {
     return null;
   }
   if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(finM, FIN_MIN_M, FIN_MAX_M)) return null;
   if (!glyphInRange(markerPx, MARKER_MIN_PX, MARKER_MAX_PX)) return null;
-  return { contrast, opacity, debug, fixture, stream, origin, bodies, axes, markers, axisM, finM, markerPx };
+  return {
+    contrast,
+    opacity,
+    debug,
+    fixture,
+    stream,
+    origin,
+    bodies,
+    axes,
+    markers,
+    gridCartesian,
+    gridCylinder,
+    axisM,
+    finM,
+    markerPx,
+  };
 }
 
 function glyphInRange(value: unknown, min: number, max: number): value is number {

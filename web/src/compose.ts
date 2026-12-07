@@ -41,6 +41,7 @@ export function takeNeedsBake(
     if (look.opacity <= 0) continue;
     if (look.debug && look.stream) return true;
     if (look.fixture && extrinsic !== null) return true;
+    if ((look.gridCartesian || look.gridCylinder) && extrinsic !== null) return true;
     const drawn = extrinsic !== null || markers.length > 0 || scenes.length > 0;
     if (drawn && (look.origin || look.bodies || look.axes || look.markers || look.stream)) return true;
   }

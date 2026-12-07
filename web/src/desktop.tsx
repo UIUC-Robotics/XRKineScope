@@ -401,6 +401,8 @@ function DesktopApp() {
         bodies: showBodies,
         axes: showAxes,
         markers: showMarkers,
+        gridCartesian: false,
+        gridCylinder: false,
         axisM,
         finM,
       },
