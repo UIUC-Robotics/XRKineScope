@@ -231,11 +231,12 @@ node_modules/
 test-results/
 playwright-report/
 blob-report/
-web/cameras.json
-web/calibration-cache.json
-web/calibration-cache.json.tmp
-web/extrinsic.json
-web/extrinsic.json.tmp
+cameras.json
+cameras.json.tmp
+calibration-cache.json
+calibration-cache.json.tmp
+extrinsic.json
+extrinsic.json.tmp
 captures/
 .impeccable/
 AGENTS.md
@@ -243,3 +244,4 @@ wiki/
 
 legacy/
 .DS_Store
+*.mp4

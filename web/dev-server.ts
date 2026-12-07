@@ -34,17 +34,16 @@ import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
 import { iniValue, parseIni, type IniSections } from "./src/ini";
 
-const webRoot = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const opencvPath = fileURLToPath(new URL("../node_modules/@techstark/opencv-js/dist/opencv.js", import.meta.url));
-const stateRoot = process.env.XRK_DATA_DIR?.trim() || webRoot;
+const stateRoot = process.env.XRK_DATA_DIR?.trim() || repoRoot;
 const cachePath = join(stateRoot, "calibration-cache.json");
 const cacheTmpPath = join(stateRoot, "calibration-cache.json.tmp");
 const extrinsicPath = join(stateRoot, "extrinsic.json");
 const extrinsicTmpPath = join(stateRoot, "extrinsic.json.tmp");
 const camerasPath = join(stateRoot, "cameras.json");
 const camerasTmpPath = join(stateRoot, "cameras.json.tmp");
-const capturesDir = process.env.XRK_DATA_DIR?.trim() ? join(stateRoot, "captures") : join(repoRoot, "captures");
+const capturesDir = join(stateRoot, "captures");
 const rootConfigPath = join(repoRoot, "config.ini");
 
 let rootConfig: IniSections | null = null;

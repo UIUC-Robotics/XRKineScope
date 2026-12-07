@@ -58,7 +58,7 @@ npm run dev
 
 Open the printed `http://127.0.0.1:8731` address on this Mac for the desktop page. On the iPhone, open a printed `https` address on port 8732 (or scan the QR code). The phone and the Mac must be on the same Wi-Fi. Safari will warn about the local certificate; tap Show Details, then visit the website.
 
-Motive NatNet and VRPN addresses live in root `config.ini`. Rod reconstruction keeps its own file at `script/config.ini`.
+Motive NatNet and VRPN addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction keeps its own file at `script/config.ini`.
 
 Phone capture, lens calibration, space sync, pose math, the VR arena, and the ingest WebSocket live in the [wiki](https://github.com/skim0119/XRKineScope/wiki).
 
