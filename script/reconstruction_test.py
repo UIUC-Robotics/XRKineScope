@@ -37,7 +37,7 @@ class ConfigTest(unittest.TestCase):
             [0.0, 0.06121, 0.12810, 0.18235, 0.26203, 0.27],
         )
         self.assertAlmostEqual(spec.length_m, 0.27)
-        self.assertTrue(all(body.include for body in spec.bodies))
+        self.assertEqual([body.name for body in spec.bodies if body.include], ["arm_base", "arm_L2", "arm_tip"])
         np.testing.assert_allclose(spec.tangent, [0, 0, -1])
         np.testing.assert_allclose(spec.normal, [1, 0, 0])
 
