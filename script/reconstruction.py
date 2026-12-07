@@ -37,15 +37,6 @@ def forget_message() -> dict:
     return {"version": 1, "stream": STREAM, "forget": True}
 MAX_FRAME = 8_000_000
 
-AXES = {
-    "x": np.array([1.0, 0.0, 0.0]),
-    "-x": np.array([-1.0, 0.0, 0.0]),
-    "y": np.array([0.0, 1.0, 0.0]),
-    "-y": np.array([0.0, -1.0, 0.0]),
-    "z": np.array([0.0, 0.0, 1.0]),
-    "-z": np.array([0.0, 0.0, -1.0]),
-}
-
 
 class MeasurementError(Exception):
     pass
@@ -66,8 +57,8 @@ class Spec:
     density: float
     youngs_modulus: float
     n_elements: int
-    tangent: str
-    normal: str
+    tangent: np.ndarray
+    normal: np.ndarray
     max_iterations: int
     relative_tolerance: float
     position_weight: float
@@ -123,23 +114,36 @@ class App:
     generation: int = 0
     done_token: object | None = None
     cleared: bool = False
+    reopen: bool = False
 
 
 def ordered(bodies: list[Body]) -> list[Body]:
     return sorted(bodies, key=lambda body: (body.arclength_m, body.name))
 
 
-def material_basis(tangent: str, normal: str) -> np.ndarray:
-    try:
-        tangent_axis = AXES[tangent]
-        normal_axis = AXES[normal]
-    except KeyError as error:
-        raise ValueError("tangent and normal must be x, y, or z, with an optional -") from error
+def material_basis(tangent: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    tangent_axis = np.asarray(tangent, dtype=float)
+    normal_axis = np.asarray(normal, dtype=float)
+    if tangent_axis.shape != (3,) or normal_axis.shape != (3,):
+        raise ValueError("tangent and normal must be vectors")
+    tangent_norm = float(np.linalg.norm(tangent_axis))
+    normal_norm = float(np.linalg.norm(normal_axis))
+    if (
+        tangent_norm < 1e-8
+        or normal_norm < 1e-8
+        or not np.isfinite(tangent_axis).all()
+        or not np.isfinite(normal_axis).all()
+    ):
+        raise ValueError("tangent and normal must be nonzero vectors")
+    tangent_axis = tangent_axis / tangent_norm
+    normal_axis = normal_axis / normal_norm
+    if abs(float(np.dot(tangent_axis, normal_axis))) > 1e-4:
+        raise ValueError("tangent and normal must be perpendicular")
+    # Drop any leftover parallel part so the frame is orthonormal.
+    normal_axis = normal_axis - tangent_axis * float(np.dot(tangent_axis, normal_axis))
+    normal_axis = normal_axis / np.linalg.norm(normal_axis)
     # d1 is the normal, d3 is the tangent, d2 completes a right-handed frame.
     binormal = np.cross(tangent_axis, normal_axis)
-    if np.linalg.norm(binormal) < 0.5:
-        raise ValueError("tangent and normal must be perpendicular")
-    binormal = binormal / np.linalg.norm(binormal)
     return np.column_stack([normal_axis, binormal, tangent_axis])
 
 
@@ -249,6 +253,19 @@ def shift_body(bodies: list[Body], name: str, step: int) -> None:
         moving.arclength_m = neighbor.arclength_m + step * 1e-3
 
 
+def _vector(parser: configparser.ConfigParser, section: str, key: str) -> np.ndarray:
+    parts = parser.get(section, key).replace(",", " ").split()
+    if len(parts) != 3:
+        raise ValueError(f"{section}.{key} must be three numbers")
+    try:
+        value = np.array([float(part) for part in parts], dtype=float)
+    except ValueError as error:
+        raise ValueError(f"{section}.{key} must be three numbers") from error
+    if not np.isfinite(value).all() or float(np.linalg.norm(value)) < 1e-8:
+        raise ValueError(f"{section}.{key} must be a nonzero vector")
+    return value
+
+
 def _number(parser: configparser.ConfigParser, section: str, key: str) -> float:
     try:
         value = float(parser.get(section, key))
@@ -288,8 +305,8 @@ def load_config(path: Path) -> Spec:
     bodies = [_body(name, value) for name, value in parser.items("bodies")]
     if not bodies:
         raise ValueError("config has no bodies")
-    tangent = parser.get("rod", "tangent").strip()
-    normal = parser.get("rod", "normal").strip()
+    tangent = _vector(parser, "rod", "tangent")
+    normal = _vector(parser, "rod", "normal")
     material_basis(tangent, normal)
     length = _number(parser, "rod", "length_m")
     radius = _number(parser, "rod", "radius_m")
@@ -482,8 +499,15 @@ class Client:
             await self.writer.drain()
 
     def close(self) -> None:
+        if self.closed:
+            return
         self.closed = True
-        self.writer.close()
+        # abort unblocks a read or drain stuck on a dead peer. close() alone can leave them waiting.
+        transport = self.writer.transport
+        if transport is not None:
+            transport.abort()
+        else:
+            self.writer.close()
 
     async def recv(self) -> str | None:
         parts: list[bytes] = []
@@ -652,7 +676,6 @@ def reload_config(app: App) -> None:
     except Exception as error:
         set_note(app, str(error).splitlines()[0][:200])
         return
-    url_changed = app.client is not None and app.client_url != spec.url
     app.spec = spec
     app.rod = rod
     app.guess = None
@@ -663,7 +686,9 @@ def reload_config(app: App) -> None:
     if app.selected not in names:
         app.selected = ordered(spec.bodies)[0].name
     set_note(app, "reloaded")
-    if url_changed:
+    # Drop the link so the picture loses the previous rod and the next fit opens a fresh socket.
+    app.reopen = True
+    if app.client is not None:
         app.client.close()
 
 
@@ -695,7 +720,8 @@ async def session(app: App) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            set_note(app, str(error).splitlines()[0][:200])
+            if client is None or not client.closed:
+                set_note(app, str(error).splitlines()[0][:200])
         finally:
             app.connected = False
             app.dirty = True
@@ -703,8 +729,9 @@ async def session(app: App) -> None:
                 client.close()
             if app.client is client:
                 app.client = None
-        if app.running:
+        if app.running and not app.reopen:
             await asyncio.sleep(1)
+        app.reopen = False
 
 
 async def fit_loop(app: App) -> None:
@@ -721,19 +748,25 @@ async def fit_loop(app: App) -> None:
         try:
             frame = measure_frame(spec, poses)
         except MeasurementError as error:
+            if generation != app.generation:
+                continue
             set_note(app, str(error))
             await clear_rod(app)
-            app.done_token = token
+            if generation == app.generation:
+                app.done_token = token
             continue
         started = time.perf_counter()
         try:
             result = await asyncio.to_thread(solve, rod, frame, guess, spec)
         except Exception as error:
+            if generation != app.generation:
+                continue
             app.guess = None
             app.guess_sig = None
             set_note(app, str(error).splitlines()[0][:200])
             await clear_rod(app)
-            app.done_token = token
+            if generation == app.generation:
+                app.done_token = token
             continue
         if not app.running or generation != app.generation:
             continue
@@ -744,15 +777,19 @@ async def fit_loop(app: App) -> None:
         set_note(app, f"fit {elapsed:.0f} ms  {result.stop_reason}  cost {cost:.3g}")
         client = app.client
         if client is None or client.closed:
-            app.done_token = token
+            if generation == app.generation:
+                app.done_token = token
             continue
         try:
             await client.send(json.dumps(posture_message(result, frame)))
         except Exception as error:
-            set_note(app, str(error).splitlines()[0][:200])
+            if generation == app.generation:
+                set_note(app, str(error).splitlines()[0][:200])
         else:
-            app.cleared = False
-        app.done_token = token
+            if generation == app.generation:
+                app.cleared = False
+        if generation == app.generation:
+            app.done_token = token
 
 
 async def clear_rod(app: App) -> None:
