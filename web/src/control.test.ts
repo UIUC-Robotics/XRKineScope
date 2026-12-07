@@ -56,6 +56,9 @@ it("forwards a phone capture note to the desktop", () => {
   expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true, axisM: 9 }))).toEqual({
     kind: "drop",
   });
+  expect(textRoute("desktop", JSON.stringify({ contrast: 0, opacity: 0.4, debug: false, stream: true, finM: 0.1 }))).toEqual({
+    kind: "drop",
+  });
   const grown = scrollGlyphs(0.3, 0.08, 4, 0, -100, false);
   expect(grown.markerPx).toBe(4);
   expect(grown.finM).toBe(0.08);
@@ -64,10 +67,12 @@ it("forwards a phone capture note to the desktop", () => {
   expect(markers.axisM).toBe(0.3);
   expect(markers.finM).toBe(0.08);
   expect(markers.markerPx).toBeCloseTo(4 * Math.exp(0.15));
-  const fins = scrollGlyphs(0.3, 0.08, 4, 0, -100, false, true);
+  const fins = scrollGlyphs(0.3, 0.04, 4, 0, -100, false, true);
   expect(fins.axisM).toBe(0.3);
   expect(fins.markerPx).toBe(4);
-  expect(fins.finM).toBeCloseTo(0.08 * Math.exp(0.15));
+  expect(fins.finM).toBeCloseTo(0.04 * Math.exp(0.15));
+  expect(scrollGlyphs(0.3, 0.08, 4, 0, -10000, false, true).finM).toBe(0.08);
+  expect(scrollGlyphs(0.3, 0.001, 4, 0, 10000, false, true).finM).toBe(0.001);
   expect(scrollGlyphs(0.3, 0.08, 4, 0, -100, true).axisM).toBe(0.3);
   expect(scrollGlyphs(2, 0.08, 4, 0, -10000, false).axisM).toBe(2);
   expect(scrollGlyphs(0.3, 0.08, 4, 0, 1, false, false, 1).axisM).toBeCloseTo(0.3 * Math.exp(-0.024));

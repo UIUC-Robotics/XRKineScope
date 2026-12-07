@@ -415,6 +415,11 @@ function PhoneApp() {
     let alive = true;
     const paint = () => {
       if (!alive) return;
+      const look = lookRef.current;
+      const filter = look.contrast === 1 ? "" : `contrast(${look.contrast})`;
+      if (video.style.filter !== filter) video.style.filter = filter;
+      const opacity = String(look.opacity);
+      if (canvas.style.opacity !== opacity) canvas.style.opacity = opacity;
       paintMeasured(
         canvas,
         video,
@@ -422,7 +427,7 @@ function PhoneApp() {
         extrinsicRef.current,
         markersRef.current,
         samplesRef.current,
-        lookRef.current,
+        { ...look, opacity: 1 },
       );
       frame = requestAnimationFrame(paint);
     };
@@ -430,6 +435,7 @@ function PhoneApp() {
     return () => {
       alive = false;
       cancelAnimationFrame(frame);
+      video.style.filter = "";
     };
   }, [playing]);
 
@@ -444,11 +450,12 @@ function PhoneApp() {
       if (width === 0 || height === 0) return;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
+      canvas.style.opacity = String(figureOpacity);
       if (!streamOn) {
         canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
         return;
       }
-      paintDebug(canvas, figureOpacity, axisM, finM, markerPx);
+      paintDebug(canvas, 1, axisM, finM, markerPx);
     };
     paint();
     video.addEventListener("resize", paint);
@@ -955,7 +962,9 @@ function PhoneApp() {
           }}
         />
       </label>
-      <video ref={videoRef} className="fill" playsInline muted autoPlay />
+      <div className="camera-layer">
+        <video ref={videoRef} className="fill" playsInline muted autoPlay />
+      </div>
       {playing ? <canvas ref={dataRef} className="figures" role="img" aria-label="Measured data" /> : null}
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
       {glance === "items" ? (

@@ -249,6 +249,12 @@ test("the phone draws measured data on the camera", async ({ page, context, requ
   await publishMarker(page);
   const layer = phone.getByRole("img", { name: "Measured data" });
   await expect.poll(() => layer.evaluate(ink)).toBeGreaterThan(5);
+  await page.getByRole("slider", { name: /Data opacity/ }).fill("0.2");
+  await expect(layer).toHaveCSS("opacity", "0.2");
+  await page.getByRole("slider", { name: /Background contrast/ }).fill("0");
+  await expect(phone.locator("video")).toHaveCSS("filter", /contrast\(0\)/);
+  await page.getByRole("slider", { name: /Markers/ }).fill("20");
+  await expect.poll(() => layer.evaluate(widestMark)).toBeGreaterThan(10);
   await page.getByRole("switch", { name: "Origin" }).uncheck();
   await page.getByRole("switch", { name: "Rigid body markers" }).uncheck();
   await page.getByRole("switch", { name: "Orientation axes" }).uncheck();
@@ -309,6 +315,28 @@ function ink(node: Element): number {
   let count = 0;
   for (let index = 3; index < data.length; index += 4) if (data[index]! > 20) count += 1;
   return count;
+}
+
+function widestMark(node: Element): number {
+  const canvas = node as HTMLCanvasElement;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || canvas.width < 2) return 0;
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const width = canvas.width;
+  let best = 0;
+  for (let y = 0; y < canvas.height; y += 1) {
+    let run = 0;
+    for (let x = 0; x < width; x += 1) {
+      const alpha = data[(y * width + x) * 4 + 3] ?? 0;
+      if (alpha > 20) {
+        run += 1;
+        if (run > best) best = run;
+      } else {
+        run = 0;
+      }
+    }
+  }
+  return best;
 }
 
 async function frameSize(page: Page): Promise<{ width: number; height: number }> {
