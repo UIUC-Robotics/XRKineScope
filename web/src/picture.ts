@@ -1,5 +1,7 @@
 import {
   cameraAt,
+  cartesianGrid,
+  cylinderGrid,
   floorGrid,
   originAxes,
   project,
@@ -35,6 +37,8 @@ export type OverlayLook = {
   readonly bodies: boolean;
   readonly axes: boolean;
   readonly markers: boolean;
+  readonly gridCartesian: boolean;
+  readonly gridCylinder: boolean;
   readonly axisM?: number;
   readonly finM?: number;
 };
@@ -129,6 +133,16 @@ export function projectOverlay(
     sent = joinSent(sent, fixtures);
     if (!axes) axes = originAxes(lens, pose, place);
     grid = floorGrid(lens, pose, place);
+  }
+  if (fitted && inVolume && look.gridCartesian) {
+    const drawn = cartesianGrid(lens, pose, place);
+    grid = [...grid, ...drawn.lines];
+    tags = [...tags, ...drawn.tags];
+  }
+  if (fitted && inVolume && look.gridCylinder) {
+    const drawn = cylinderGrid(lens, pose, place);
+    grid = [...grid, ...drawn.lines];
+    tags = [...tags, ...drawn.tags];
   }
   return {
     dots,

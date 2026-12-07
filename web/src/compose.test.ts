@@ -43,6 +43,8 @@ function look(contrast: number) {
     bodies: false,
     axes: false,
     markers: false,
+    gridCartesian: false,
+    gridCylinder: false,
     axisM: 0.3,
     finM: 0.08,
     markerPx: 4,
