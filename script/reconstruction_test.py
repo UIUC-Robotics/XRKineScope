@@ -38,8 +38,8 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertAlmostEqual(spec.length_m, 0.27)
         self.assertTrue(all(body.include for body in spec.bodies))
-        self.assertEqual(spec.tangent, "z")
-        self.assertEqual(spec.normal, "x")
+        np.testing.assert_allclose(spec.tangent, [0, 0, -1])
+        np.testing.assert_allclose(spec.normal, [1, 0, 0])
 
     def test_menu_moves_and_toggles_without_writing(self):
         spec = rec.load_config(Path(__file__).with_name("config.ini"))
@@ -76,6 +76,34 @@ class ConfigTest(unittest.TestCase):
             )
             self.assertIn("length_m = 0.27", path.read_text())
 
+    def test_reload_applies_the_file_and_drops_the_link(self):
+        class Link:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.ini"
+            path.write_text(Path(__file__).with_name("config.ini").read_text())
+            spec = rec.load_config(path)
+            app = rec.App(path, spec, selected="arm_L2", client=Link(), guess=object(), guess_sig=("old",))
+            text = path.read_text().replace("arm_L2 = 0.128100, yes", "arm_L2 = 0.140000, no")
+            path.write_text(text.replace("youngs_modulus = 1e5", "youngs_modulus = 2e5"))
+            rec.reload_config(app)
+            body = next(item for item in app.spec.bodies if item.name == "arm_L2")
+            self.assertEqual(app.note, "reloaded")
+            self.assertIsNone(app.guess)
+            self.assertIsNone(app.guess_sig)
+            self.assertEqual(app.generation, 1)
+            self.assertTrue(app.reopen)
+            self.assertTrue(app.client.closed)
+            self.assertFalse(body.include)
+            self.assertAlmostEqual(body.arclength_m, 0.14)
+            self.assertAlmostEqual(app.spec.youngs_modulus, 2e5)
+            self.assertEqual(app.rod.n_elems, 32)
+
 
 class MeasureTest(unittest.TestCase):
     def test_tip_along_the_clamp_axis_lands_on_the_rod(self):
@@ -89,6 +117,8 @@ class MeasureTest(unittest.TestCase):
             rec.Body("arm_tip", 0.3, True),
         ])
         spec.length_m = 0.3
+        spec.tangent = np.array([0.0, 0.0, 1.0])
+        spec.normal = np.array([1.0, 0.0, 0.0])
         frame = rec.measure_frame(spec, {"arm_base": clamp, "arm_tip": tip})
         self.assertEqual(frame.clamp, "arm_base")
         np.testing.assert_allclose(frame.positions[:, 0], 0, atol=1e-8)
@@ -123,6 +153,18 @@ class MeasureTest(unittest.TestCase):
             rec.measure_frame(spec, {"arm_base": identity})
         with self.assertRaises(rec.MeasurementError):
             rec.measure_frame(spec, {"arm_base": identity, "arm_tip": identity})
+
+    def test_vector_normal_sets_the_red_fin(self):
+        spec = spec_with([rec.Body("arm_base", 0.0, True)])
+        spec.tangent = np.array([0.0, 0.0, 2.0])
+        spec.normal = np.array([1.0, 1.0, 0.0])
+        frame = rec.measure_frame(spec, {"arm_base": pose([0, 0, 0], Rotation.identity())})
+        side = np.sqrt(0.5)
+        np.testing.assert_allclose(frame.rotation[:, 0], [side, side, 0], atol=1e-8)
+        np.testing.assert_allclose(frame.rotation[:, 1], [-side, side, 0], atol=1e-8)
+        np.testing.assert_allclose(frame.rotation[:, 2], [0, 0, 1], atol=1e-8)
+        with self.assertRaises(ValueError):
+            rec.material_basis(np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0]))
 
 
 class SocketTest(unittest.TestCase):
@@ -184,6 +226,35 @@ class SocketTest(unittest.TestCase):
             self.assertEqual(list(poses), ["arm_L2"])
             np.testing.assert_allclose(poses["arm_L2"].position, [1, 2, 3])
             self.assertIn(b"desktop", received[0])
+
+        asyncio.run(run())
+
+    def test_close_unblocks_a_waiting_read(self):
+        async def run():
+            async def handler(reader, writer):
+                await reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                await writer.drain()
+                try:
+                    await reader.read()
+                finally:
+                    writer.close()
+
+            server = await asyncio.start_server(handler, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            client = await rec.open_ws(f"ws://127.0.0.1:{port}/v1/ingest")
+            waiting = asyncio.create_task(client.recv())
+            await asyncio.sleep(0.05)
+            client.close()
+            try:
+                await asyncio.wait_for(waiting, 1)
+            except asyncio.TimeoutError:
+                self.fail("close left the read blocked")
+            except Exception:
+                pass
+            self.assertTrue(waiting.done())
+            server.close()
+            await server.wait_closed()
 
         asyncio.run(run())
 
