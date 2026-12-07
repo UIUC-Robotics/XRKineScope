@@ -13,6 +13,13 @@ export type CaptureNote = {
   motion?: string;
 };
 
+export const AXIS_M = 0.05;
+export const MARKER_PX = 4;
+export const AXIS_MIN_M = 0.02;
+export const AXIS_MAX_M = 2;
+export const MARKER_MIN_PX = 1;
+export const MARKER_MAX_PX = 48;
+
 export type PictureLook = {
   readonly contrast: number;
   readonly opacity: number;
@@ -20,8 +27,26 @@ export type PictureLook = {
   readonly stream: boolean;
   readonly origin: boolean;
   readonly bodies: boolean;
+  readonly axes: boolean;
   readonly markers: boolean;
+  readonly axisM: number;
+  readonly markerPx: number;
 };
+
+// Scroll up lengthens. Shift-scroll changes the marker size. A line or page delta becomes pixels.
+export function scrollGlyphs(
+  axisM: number,
+  markerPx: number,
+  deltaX: number,
+  deltaY: number,
+  shift: boolean,
+  deltaMode = 0,
+): { readonly axisM: number; readonly markerPx: number } {
+  const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1;
+  const raw = (shift && deltaY === 0 ? deltaX : deltaY) * unit;
+  if (shift) return { axisM, markerPx: stepGlyph(markerPx, raw, MARKER_MIN_PX, MARKER_MAX_PX) };
+  return { axisM: stepGlyph(axisM, raw, AXIS_MIN_M, AXIS_MAX_M), markerPx };
+}
 
 export type TextRoute =
   | { kind: "join"; role: "phone" | "desktop"; camera: string | null }
@@ -56,9 +81,26 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   if (typeof debug !== "boolean" || typeof stream !== "boolean") return null;
   const origin = value.origin === undefined ? true : value.origin;
   const bodies = value.bodies === undefined ? true : value.bodies;
+  const axes = value.axes === undefined ? bodies : value.axes;
   const markers = value.markers === undefined ? true : value.markers;
-  if (typeof origin !== "boolean" || typeof bodies !== "boolean" || typeof markers !== "boolean") return null;
-  return { contrast, opacity, debug, stream, origin, bodies, markers };
+  const axisM = value.axisM === undefined ? AXIS_M : value.axisM;
+  const markerPx = value.markerPx === undefined ? MARKER_PX : value.markerPx;
+  if (typeof origin !== "boolean" || typeof bodies !== "boolean" || typeof axes !== "boolean" || typeof markers !== "boolean") {
+    return null;
+  }
+  if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(markerPx, MARKER_MIN_PX, MARKER_MAX_PX)) return null;
+  return { contrast, opacity, debug, stream, origin, bodies, axes, markers, axisM, markerPx };
+}
+
+function glyphInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function stepGlyph(current: number, delta: number, min: number, max: number): number {
+  if (!Number.isFinite(current) || !Number.isFinite(delta) || delta === 0) return current;
+  const next = current * Math.exp(delta * -0.0015);
+  if (!Number.isFinite(next)) return current;
+  return Math.min(max, Math.max(min, next));
 }
 
 export function parseLook(text: string): PictureLook | null {

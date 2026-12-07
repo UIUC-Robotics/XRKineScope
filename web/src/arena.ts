@@ -9,6 +9,7 @@ export type XrPose = {
 export type ArenaLayers = {
   readonly origin: boolean;
   readonly bodies: boolean;
+  readonly axes: boolean;
   readonly markers: boolean;
   readonly sent: boolean;
 };
@@ -23,8 +24,10 @@ type Vec3 = readonly [number, number, number];
 type Quat = readonly [number, number, number, number];
 type Rgba = readonly [number, number, number, number];
 
-const AXIS_M = 0.3;
+const ORIGIN_AXIS_M = 0.3;
+const BODY_AXIS_M = 0.05;
 const ROD_AXIS_M = 0.08;
+const ROD_REF_M = 0.3;
 
 const WHITE: Rgba = [1, 1, 1, 1];
 const SENT_CLOUD: Rgba = [0.949, 0.89, 0.541, 1];
@@ -57,9 +60,11 @@ export function arenaSegments(
   markers: readonly Marker[],
   samples: readonly SceneSample[],
   layers: ArenaLayers,
+  axisM = BODY_AXIS_M,
 ): readonly ArenaSegment[] {
+  const finM = (axisM * ROD_AXIS_M) / ROD_REF_M;
   const segments: ArenaSegment[] = [];
-  if (layers.origin) segments.push(...triad([0, 0, 0], [0, 0, 0, 1], AXIS_M));
+  if (layers.origin) segments.push(...triad([0, 0, 0], [0, 0, 0, 1], ORIGIN_AXIS_M));
   if (layers.markers) {
     const positions: number[] = [];
     for (const marker of markers) {
@@ -83,9 +88,11 @@ export function arenaSegments(
       segments.push({ kind: "points", color: bodyColor(index), positions });
       index += 1;
     }
+  }
+  if (layers.axes) {
     for (const sample of samples) {
       if (sample.kind !== "pose" || !vrpnPose(sample)) continue;
-      segments.push(...triad(sample.position, sample.rotation, AXIS_M));
+      segments.push(...triad(sample.position, sample.rotation, axisM));
     }
   }
   if (layers.sent) {
@@ -96,7 +103,7 @@ export function arenaSegments(
         continue;
       }
       if (sample.kind === "pose") {
-        segments.push(...triad(sample.position, sample.rotation, AXIS_M));
+        segments.push(...triad(sample.position, sample.rotation, axisM));
         continue;
       }
       const line = spans(sample.positions);
@@ -105,7 +112,7 @@ export function arenaSegments(
         const position = sample.positions[index];
         const rotation = sample.rotations[index];
         if (!position || !rotation) continue;
-        segments.push(...triad(position, rotation, ROD_AXIS_M));
+        segments.push(...triad(position, rotation, finM));
       }
     }
   }

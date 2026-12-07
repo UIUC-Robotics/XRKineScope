@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Extrinsic } from "./anchors";
-import { paintTakeFrame } from "./compose";
+import { markersAt, paintTakeFrame, scenesAt } from "./compose";
 import type { CalibrationCache } from "./session";
 
 const identity: Extrinsic = {
@@ -11,6 +11,7 @@ const identity: Extrinsic = {
   savedAt: "2020-01-01T00:00:00.000Z",
   body: null,
   bodyAt: null,
+  views: [],
 };
 
 const cache = {
@@ -39,7 +40,10 @@ function look(contrast: number) {
     stream: true,
     origin: false,
     bodies: false,
+    axes: false,
     markers: false,
+    axisM: 0.3,
+    markerPx: 4,
   };
 }
 
@@ -87,6 +91,101 @@ it("bakes the contrast and overlay from the time they changed", () => {
   expect(chroma(after)).toBeGreaterThan(20);
 });
 
+it("slides a rigid marker between samples and keeps unlabeled points on the nearer cloud", () => {
+  const samples = [
+    {
+      date: 0,
+      markers: [
+        { id: "arm:0", position: [0, 0, 1] as const },
+        { id: "unlabeled:0", position: [0, 0, 2] as const },
+      ],
+    },
+    {
+      date: 100,
+      markers: [
+        { id: "arm:0", position: [10, 0, 1] as const },
+        { id: "unlabeled:0", position: [4, 0, 2] as const },
+      ],
+    },
+  ];
+  const early = markersAt(samples, 25);
+  expect(early.find((marker) => marker.id === "arm:0")?.position).toEqual([2.5, 0, 1]);
+  expect(early.find((marker) => marker.id === "unlabeled:0")?.position).toEqual([0, 0, 2]);
+  expect(markersAt(samples, 75).find((marker) => marker.id === "unlabeled:0")?.position).toEqual([4, 0, 2]);
+
+  const scenes = [
+    {
+      date: 0,
+      samples: [
+        {
+          stream: "vrpn/arm",
+          source: "vrpn",
+          frame: "mocap_world" as const,
+          kind: "pose" as const,
+          position: [0, 0, 0] as const,
+          rotation: [0, 0, 0, 1] as const,
+        },
+      ],
+    },
+    {
+      date: 100,
+      samples: [
+        {
+          stream: "vrpn/arm",
+          source: "vrpn",
+          frame: "mocap_world" as const,
+          kind: "pose" as const,
+          position: [10, 0, 0] as const,
+          rotation: [0, 0, 1, 0] as const,
+        },
+      ],
+    },
+  ];
+  const mid = scenesAt(scenes, 50)[0];
+  expect(mid?.kind).toBe("pose");
+  if (mid?.kind === "pose") {
+    expect(mid.position[0]).toBeCloseTo(5);
+    expect(mid.rotation[2]).toBeCloseTo(Math.SQRT1_2);
+    expect(mid.rotation[3]).toBeCloseTo(Math.SQRT1_2);
+  }
+});
+
+it("grows baked markers and arrows with the same sizes as the screen", () => {
+  const point = [{ date: 0, markers: [{ id: "unlabeled:0", position: [0, 0, 1] as const }] }];
+  const small = new Uint8Array(64 * 64 * 3);
+  const large = small.slice();
+  const scaled = small.slice();
+  paintTakeFrame(small, 64, 64, 0, cache, identity, [{ date: 0, look: { ...look(1), markers: true, markerPx: 4 } }], point, [], null, 1);
+  paintTakeFrame(large, 64, 64, 0, cache, identity, [{ date: 0, look: { ...look(1), markers: true, markerPx: 12 } }], point, [], null, 1);
+  paintTakeFrame(scaled, 64, 64, 0, cache, identity, [{ date: 0, look: { ...look(1), markers: true, markerPx: 4 } }], point, [], null, 2);
+  expect(ink(large)).toBeGreaterThan(ink(small) * 3);
+  expect(ink(scaled)).toBeGreaterThan(ink(small) * 2);
+
+  const pose = [
+    {
+      date: 0,
+      samples: [
+        {
+          stream: "vrpn/arm",
+          source: "vrpn",
+          frame: "camera" as const,
+          kind: "pose" as const,
+          position: [0, 0, 1] as const,
+          rotation: [0, 0, 0, 1] as const,
+        },
+      ],
+    },
+  ];
+  const short = new Uint8Array(64 * 64 * 3);
+  const long = short.slice();
+  const hidden = short.slice();
+  paintTakeFrame(short, 64, 64, 0, cache, identity, [{ date: 0, look: { ...look(1), stream: true, axes: true, axisM: 0.15 } }], [], pose, null, 1);
+  paintTakeFrame(long, 64, 64, 0, cache, identity, [{ date: 0, look: { ...look(1), stream: true, axes: true, axisM: 0.6 } }], [], pose, null, 1);
+  paintTakeFrame(hidden, 64, 64, 0, cache, identity, [{ date: 0, look: { ...look(1), stream: true, axes: false, axisM: 0.6 } }], [], pose, null, 1);
+  expect(ink(long)).toBeGreaterThan(ink(short));
+  expect(ink(hidden)).toBe(0);
+});
+
 function spread(rgb: Uint8Array): number {
   let min = 255;
   let max = 0;
@@ -96,6 +195,14 @@ function spread(rgb: Uint8Array): number {
     if (luma > max) max = luma;
   }
   return max - min;
+}
+
+function ink(rgb: Uint8Array): number {
+  let count = 0;
+  for (let index = 0; index < rgb.length; index += 3) {
+    if ((rgb[index] ?? 0) + (rgb[index + 1] ?? 0) + (rgb[index + 2] ?? 0) > 0) count += 1;
+  }
+  return count;
 }
 
 function chroma(rgb: Uint8Array): number {

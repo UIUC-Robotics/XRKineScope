@@ -55,8 +55,9 @@ export type SentDraw = {
 
 type Quat = readonly [number, number, number, number];
 
-const POSE_AXIS_M = 0.3;
+const POSE_AXIS_M = 0.05;
 const FIN_M = 0.08;
+const FIN_REF_M = 0.3;
 const RIB_STRIDE = 6;
 // shortcut: 32 streams and 2000 points, raise both if one sender needs more
 const MAX_STREAMS = 32;
@@ -70,19 +71,30 @@ const AXES = [
   ["z", [0, 0, 1]],
 ] as const;
 
-export function vrpnBodies(samples: readonly SceneSample[]): readonly { readonly name: string; readonly pose: Rigid }[] {
-  const bodies: { name: string; pose: Rigid }[] = [];
+// A pose stream named like the rigid body carries its origin and its quaternion. `vrpn/<name>` wins over a bare name.
+export function poseForBody(samples: readonly SceneSample[], name: string): Rigid | null {
+  return bodyPoses(samples).find((body) => body.name === name)?.pose ?? null;
+}
+
+export function bodyPoses(
+  samples: readonly SceneSample[],
+): readonly { readonly name: string; readonly pose: Rigid; readonly vrpn: boolean }[] {
+  const bodies: { name: string; pose: Rigid; vrpn: boolean }[] = [];
   for (const sample of samples) {
-    if (sample.kind !== "pose" || !sample.stream.startsWith("vrpn/")) continue;
-    const name = sample.stream.slice(5);
-    if (!name) continue;
-    bodies.push({
-      name,
-      pose: {
-        rotation: { x: sample.rotation[0], y: sample.rotation[1], z: sample.rotation[2], w: sample.rotation[3] },
-        translation: [sample.position[0], sample.position[1], sample.position[2]],
-      },
-    });
+    if (sample.kind !== "pose" || sample.frame === "camera") continue;
+    const vrpn = sample.stream.startsWith("vrpn/");
+    const name = vrpn ? sample.stream.slice(5) : sample.stream;
+    if (!name || name.includes("/")) continue;
+    const pose: Rigid = {
+      rotation: { x: sample.rotation[0], y: sample.rotation[1], z: sample.rotation[2], w: sample.rotation[3] },
+      translation: [sample.position[0], sample.position[1], sample.position[2]],
+    };
+    const index = bodies.findIndex((body) => body.name === name);
+    if (index < 0) {
+      bodies.push({ name, pose, vrpn });
+      continue;
+    }
+    if (vrpn && !bodies[index]?.vrpn) bodies[index] = { name, pose, vrpn };
   }
   return bodies;
 }
@@ -116,6 +128,7 @@ export function projectSent(
   samples: readonly SceneSample[],
   layers: SceneLayers,
   place: Place = project,
+  axisM = POSE_AXIS_M,
 ): SentDraw {
   const dots: Pixel[] = [];
   const lines: Pixel[][] = [];
@@ -132,11 +145,11 @@ export function projectSent(
       continue;
     }
     if (sample.kind === "pose") {
-      const triad = projectTriad(lens, pose, label(sample.stream), sample.position, sample.rotation, POSE_AXIS_M, place);
+      const triad = projectTriad(lens, pose, label(sample.stream), sample.position, sample.rotation, axisM, place);
       if (triad) triads.push(triad);
       continue;
     }
-    const posture = projectPosture(lens, pose, sample.positions, sample.rotations, place);
+    const posture = projectPosture(lens, pose, sample.positions, sample.rotations, place, (axisM * FIN_M) / FIN_REF_M);
     lines.push(...posture.lines);
     fins.push(...posture.fins);
   }
@@ -158,6 +171,7 @@ function projectPosture(
   positions: readonly Vec3[],
   rotations: readonly Quat[],
   place: Place,
+  finM: number,
 ): { lines: Pixel[][]; fins: Fin[] } {
   const lines: Pixel[][] = [];
   const fins: Fin[] = [];
@@ -186,7 +200,7 @@ function projectPosture(
   for (let index = 0; index < positions.length; index += 1) {
     const position = positions[index];
     const rotation = rotations[index];
-    const station = position && rotation ? projectStation(lens, pose, position, rotation, place) : null;
+    const station = position && rotation ? projectStation(lens, pose, position, rotation, place, finM) : null;
     if (!station) {
       flush();
       continue;
@@ -203,12 +217,13 @@ function projectStation(
   position: Vec3,
   rotation: Quat,
   place: Place,
+  finM: number,
 ): { center: Pixel; tips: readonly [Pixel, Pixel, Pixel] } | null {
   const center = place(lens, pose, position);
   if (!center) return null;
   const tips: Pixel[] = [];
   for (const [, axis] of AXES) {
-    const turned = rotate(rotation, [axis[0] * FIN_M, axis[1] * FIN_M, axis[2] * FIN_M]);
+    const turned = rotate(rotation, [axis[0] * finM, axis[1] * finM, axis[2] * finM]);
     const tip = place(lens, pose, [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]]);
     if (!tip) return null;
     tips.push(tip);

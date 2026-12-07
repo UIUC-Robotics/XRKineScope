@@ -19,6 +19,7 @@ export type TakeRequest = {
   readonly look: PictureLook | null;
   readonly overlay: string | null;
   readonly painted: boolean;
+  readonly glyphPx: number;
 };
 
 const FILE_NAME = /^(?:[A-Za-z0-9_-]{1,64}\/)?clip-\d+\.(mp4|webm|mov|ogv)$/;
@@ -146,6 +147,13 @@ export function parseTake(value: unknown): TakeRequest | null {
     if (typeof value.painted !== "boolean") return null;
     painted = value.painted;
   }
+  let glyphPx = 1;
+  if (value.glyphPx !== undefined) {
+    if (typeof value.glyphPx !== "number" || !Number.isFinite(value.glyphPx) || value.glyphPx < 0.05 || value.glyphPx > 64) {
+      return null;
+    }
+    glyphPx = value.glyphPx;
+  }
   if (!Array.isArray(value.frames) || value.frames.length > 200_000) return null;
   const frames: FrameStamp[] = [];
   for (const frame of value.frames) {
@@ -165,6 +173,7 @@ export function parseTake(value: unknown): TakeRequest | null {
     look,
     overlay,
     painted,
+    glyphPx,
   };
 }
 

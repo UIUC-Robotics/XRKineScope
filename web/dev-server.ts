@@ -248,7 +248,11 @@ async function route(
     return;
   }
   if (path === "/api/extrinsic" && req.method === "PUT") {
-    await putExtrinsic(req, res, camera);
+    await putExtrinsic(req, res, camera, ctx.relay);
+    return;
+  }
+  if (path === "/api/extrinsic" && req.method === "DELETE") {
+    await deleteExtrinsic(res, camera, ctx.relay);
     return;
   }
   if (path === "/api/photos" && req.method === "POST") {
@@ -382,7 +386,19 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
   if (!take.painted && takeNeedsBake(take.look, looks, markers, scenes, extrinsic)) {
     lookApplied = await bakeSavedTake(cameraPath, (frame, index, fps, width, height) => {
       const onPhone = dateForMediaTime(take.frames, mediaTimeAt(take.frames, index, fps), phoneDate);
-      paintTakeFrame(frame, width, height, serverDate + (onPhone - phoneDate), cache, extrinsic, looks, markers, scenes, take.look);
+      paintTakeFrame(
+        frame,
+        width,
+        height,
+        serverDate + (onPhone - phoneDate),
+        cache,
+        extrinsic,
+        looks,
+        markers,
+        scenes,
+        take.look,
+        take.glyphPx,
+      );
     });
   }
   sendJson(res, 200, { file: take.file, data: null, look: lookApplied });
@@ -444,10 +460,11 @@ async function readExtrinsic(): Promise<ExtrinsicFile | null> {
     parsed.savedAt,
     parsed.body,
     parsed.bodyAt,
+    parsed.views,
   );
 }
 
-async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: string | null): Promise<void> {
+async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: string | null, relay: Relay): Promise<void> {
   const body = await readBody(req);
   let value: unknown;
   try {
@@ -469,6 +486,7 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: s
     parsed.savedAt,
     parsed.body,
     parsed.bodyAt,
+    parsed.views,
   );
   if (!camera) {
     await writeFile(extrinsicTmpPath, `${JSON.stringify(saved, null, 2)}\n`);
@@ -488,7 +506,26 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: s
     sendJson(res, 409, { error: "That rigid body is already on another camera." });
     return;
   }
+  sendExtrinsic(relay, camera, saved);
   sendJson(res, 200, saved);
+}
+
+async function deleteExtrinsic(res: ServerResponse, camera: string | null, relay: Relay): Promise<void> {
+  if (!camera) {
+    sendJson(res, 400, { error: "bad camera" });
+    return;
+  }
+  const cleared = await withCameras(async (stored) => {
+    const prev = stored.find((item) => item.id === camera);
+    if (!prev) return { cameras: null, result: false };
+    return { cameras: replaceCamera(stored, { id: camera, cache: prev.cache, extrinsic: null }), result: true };
+  });
+  if (!cleared) {
+    sendJson(res, 404, { error: "no camera" });
+    return;
+  }
+  sendExtrinsic(relay, camera, null);
+  sendJson(res, 200, { extrinsic: null });
 }
 
 let storeTail: Promise<void> = Promise.resolve();
@@ -600,20 +637,7 @@ function accept(relay: Relay, socket: WebSocket) {
       }
       if (route.kind === "command") {
         if (route.look) rememberLook(relay, route.look);
-        const outbound = JSON.stringify(
-          route.look
-            ? {
-                command: route.command,
-                contrast: route.look.contrast,
-                opacity: route.look.opacity,
-                debug: route.look.debug,
-                stream: route.look.stream,
-                origin: route.look.origin,
-                bodies: route.look.bodies,
-                markers: route.look.markers,
-              }
-            : { command: route.command },
-        );
+        const outbound = JSON.stringify(route.look ? { ...route.look, command: route.command } : { command: route.command });
         let sent = false;
         for (const [phone, link] of relay.phones) {
           if (route.camera && link.camera !== route.camera) continue;
@@ -698,6 +722,11 @@ function bindPhone(relay: Relay, socket: WebSocket, camera: string) {
   }
   relay.phones.set(socket, { camera, recording: false, takeId: null });
   sendRoster(relay);
+  void extrinsicFor(camera).then((extrinsic) => {
+    if (!extrinsic || socket.readyState !== WebSocket.OPEN) return;
+    if (relay.phones.get(socket)?.camera !== camera) return;
+    sendExtrinsic(relay, camera, extrinsic);
+  });
 }
 
 function sendRoster(relay: Relay) {
@@ -867,6 +896,14 @@ function publishScene(relay: Relay, value: unknown) {
     desktop.send(message);
   }
   sendPhones(relay, message);
+}
+
+function sendExtrinsic(relay: Relay, camera: string, extrinsic: ExtrinsicFile | null) {
+  const text = JSON.stringify({ kind: "extrinsic", camera, extrinsic });
+  for (const [phone, link] of relay.phones) {
+    if (link.camera !== camera || phone.readyState !== WebSocket.OPEN) continue;
+    phone.send(text);
+  }
 }
 
 function sendPhones(relay: Relay, text: string) {
