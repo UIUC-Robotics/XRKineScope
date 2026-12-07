@@ -413,7 +413,6 @@ async function sendMotion(page: Page): Promise<void> {
   await page.evaluate(() => {
     window.dispatchEvent(
       new DeviceMotionEvent("devicemotion", {
-        acceleration: null,
         accelerationIncludingGravity: { x: 0.25, y: -0.5, z: 9.8 },
         rotationRate: { alpha: 180, beta: 0, gamma: 90 },
         interval: 16,
