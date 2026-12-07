@@ -13,7 +13,9 @@ import {
 } from "./anchors";
 import { sameFrameShape } from "./camera";
 import {
+  DEBUG_CAPTION,
   DEBUG_POSE_AXIS_M,
+  debugCallouts,
   debugFigures,
   FIXTURE_AXIS_M,
   fixtureFigures,
@@ -37,6 +39,12 @@ export type OverlayLook = {
   readonly finM?: number;
 };
 
+export type OverlayTag = {
+  readonly text: string;
+  readonly tip: Pixel;
+  readonly at: Pixel;
+};
+
 export type GlyphInk = {
   readonly px: number;
   readonly line: number;
@@ -53,6 +61,7 @@ export type OverlayDraw = {
   readonly sent: SentDraw;
   readonly grid: readonly (readonly Pixel[])[];
   readonly caption: string | null;
+  readonly tags: readonly OverlayTag[];
 };
 
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
@@ -71,7 +80,7 @@ export function projectOverlay(
   look: OverlayLook,
   place: Place = project,
 ): OverlayDraw {
-  const empty: OverlayDraw = { dots: [], axes: null, bodies: [], sent: EMPTY_SENT, grid: [], caption: null };
+  const empty: OverlayDraw = { dots: [], axes: null, bodies: [], sent: EMPTY_SENT, grid: [], caption: null, tags: [] };
   const fitted =
     extrinsic && sameFrameShape(width, height, extrinsic.width, extrinsic.height) ? extrinsic.pose : null;
   const fixture = look.fixture === true;
@@ -90,6 +99,7 @@ export function projectOverlay(
   let axes = look.origin ? originAxes(lens, pose, place) : null;
   let grid: readonly (readonly Pixel[])[] = [];
   let caption: string | null = null;
+  let tags: OverlayTag[] = [];
   if (look.debug && look.stream) {
     const debug = projectSent(
       lens,
@@ -98,10 +108,11 @@ export function projectOverlay(
       { bodies: true, external: true },
       place,
       DEBUG_POSE_AXIS_M,
-      look.finM,
+      DEBUG_POSE_AXIS_M,
     );
     sent = joinSent(sent, debug);
-    caption = "Fixture";
+    caption = DEBUG_CAPTION;
+    tags = projectDebugTags(lens, pose, place);
   }
   if (fixture && fitted) {
     const fixtures = projectSent(
@@ -124,7 +135,18 @@ export function projectOverlay(
     sent,
     grid,
     caption,
+    tags,
   };
+}
+
+export function projectDebugTags(lens: Lens, pose: Rigid, place: Place = project): OverlayTag[] {
+  const tags: OverlayTag[] = [];
+  for (const callout of debugCallouts()) {
+    const tip = place(lens, pose, callout.tip);
+    const at = place(lens, pose, callout.label);
+    if (tip && at) tags.push({ text: callout.text, tip, at });
+  }
+  return tags;
 }
 
 function joinSent(left: SentDraw, right: SentDraw): SentDraw {
@@ -211,6 +233,7 @@ export function paintOverlay(
     }
   }
   if (overlay.caption) paintCaption(ctx, overlay.caption, px);
+  paintTags(ctx, overlay.tags, px, line);
   ctx.restore();
 }
 
@@ -302,6 +325,19 @@ function paintCaption(ctx: CanvasRenderingContext2D, caption: string, px: number
   ctx.fillStyle = "#eceae4";
   ctx.strokeText(caption, x, y);
   ctx.fillText(caption, x, y);
+}
+
+function paintTags(ctx: CanvasRenderingContext2D, tags: readonly OverlayTag[], px: number, line: number) {
+  if (tags.length === 0) return;
+  ctx.font = `${12 * px}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  for (const tag of tags) {
+    ctx.strokeStyle = "#1a1c20";
+    ctx.fillStyle = "#eceae4";
+    strokeArrow(ctx, "#eceae4", tag.tip, tag.at, line * 0.7);
+    ctx.strokeText(tag.text, tag.at.u + 4 * px, tag.at.v);
+    ctx.fillText(tag.text, tag.at.u + 4 * px, tag.at.v);
+  }
 }
 
 function fillFin(ctx: CanvasRenderingContext2D, fin: SentDraw["fins"][number]) {

@@ -68,10 +68,12 @@ The phone page asks for an ID before the camera. Type letters, numbers, `-`, or 
 
 ### Debug glances
 
+<!-- TODO: add a figure or real phone photo that shows the three debug glances (Phone motion, Debug figures with "Fixture, static to screen" and feature labels, World fixtures). -->
+
 With the camera on, double-tap the picture within about 400 ms to cycle debug views. The same cycle works on the desktop phone picture. A further double-tap clears the glance.
 
 1. **Phone motion** — live IMU text (acceleration with gravity, linear acceleration when the phone reports it, and rotation rate). The phone may ask for motion permission the first time.
-2. **Debug figures** — fixed camera-frame points, two short orientation triads, and a rod. The overlay is labeled **Fixture** so it is clear these do not follow Motive or the phone body. Stream must be on to show them and to bake them into a still or clip.
+2. **Debug figures** — fixed camera-frame points, two short orientation triads, and a rod that runs from one body to the other. Labels mark rigidbody 1, rigidbody 2, p1–p4, and posture. The overlay is captioned **Fixture, static to screen** so it is clear these do not follow Motive or the phone body. Stream must be on to show them and to bake them into a still or clip.
 3. **World fixtures** — origin axes, an XZ floor grid, a pose at `(1, 1, 1)` m with 10 cm axes, and a nearby rod. These sit in mocap world and move with the calibrated camera, so they need a saved lens and Space sync. Use this glance to check communication, calibration, and that a recording can bake projected data.
 
 Leave the checkerboard in place and carry the phone. The board is 9 by 6 inner corners and 25 mm squares. Tap **Calibration**. The camera buttons go away, and the choices are **Collect**, **Undo**, **Reset**, and **Complete**.
@@ -86,7 +88,7 @@ On a headset, open the same `https` address printed for the phone. When that bro
 
 Pick the rigid body taped to the headset. **Enter arena** starts the view once that body's VRPN pose has arrived. The body origin is the view origin. Motive is Y-up meters, and the headset floor uses that up axis. The view draws Origin, Rigid bodies, Marker positions, and Stream. A sample with frame `camera` is left out. **Arrows** sets the orientation axes. A posture is a centerline with a black dot at each station, and **Markers** sets that dot and the marker size. Markers start at 8 px. Scrolling the page moves **Arrows**. Shift-scroll moves **Markers**.
 
-On a desktop browser with a headset attached, open `/vr.html`.
+On a desktop browser with a headset attached, open `/vr.html`. The desktop **VR arena** control is disabled for now.
 
 ## Pair anchors on the computer
 

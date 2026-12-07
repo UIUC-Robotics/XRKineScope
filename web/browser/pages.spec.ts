@@ -20,9 +20,9 @@ test("the desktop waits for a phone and refuses a shutter with none connected", 
         const ctx = canvas.getContext("2d");
         if (!ctx || canvas.width < 21) return 0;
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        let dark = 0;
-        for (let i = 0; i < data.length; i += 16) if (data[i]! < 40) dark += 1;
-        return dark;
+        let light = 0;
+        for (let i = 0; i < data.length; i += 16) if (data[i]! > 200) light += 1;
+        return light;
       }),
     ).toBeGreaterThan(20);
   }

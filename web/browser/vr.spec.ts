@@ -28,9 +28,11 @@ test("sliders and scroll set the arrow length and the marker size", async ({ pag
   await expect(page.getByText("60 cm")).toHaveCount(0);
 });
 
-test("the desktop links to the VR arena", async ({ page }) => {
+test("the desktop VR arena control is disabled", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("link", { name: "VR arena" })).toBeVisible();
+  const arena = page.getByRole("button", { name: "VR arena" });
+  await expect(arena).toBeVisible();
+  await expect(arena).toBeDisabled();
 });
 
 test("a headset browser opens the arena from the phone page", async ({ page }) => {
