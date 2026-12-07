@@ -90,7 +90,7 @@ function DesktopApp() {
   const [showAxes, setShowAxes] = useState(true);
   const [showMarkers, setShowMarkers] = useState(true);
   const [showStream, setShowStream] = useState(true);
-  const [dataOpacity, setDataOpacity] = useState(1);
+  const [dataOpacity, setDataOpacity] = useState(0.8);
   const [contrast, setContrast] = useState(1);
   const [freeze, setFreeze] = useState<Freeze | null>(null);
   const [extrinsic, setExtrinsic] = useState<Extrinsic | null>(null);
