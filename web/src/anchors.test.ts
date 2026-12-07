@@ -3,6 +3,7 @@ import {
   bitmapPoint,
   ringBox,
   initialPhase,
+  floorGrid,
   originAxes,
   parseCloud,
   parseExtrinsic,
@@ -86,6 +87,18 @@ it("places 30 cm origin axes when world zero is in front of the lens", () => {
   expect(axes.ring).toBeCloseTo(25);
   expect(originAxes(lens, ahead, project, 0.6)?.arrows[0]?.tip.u).toBeCloseTo(800);
   expect(originAxes(lens, pose)).toBeNull();
+});
+
+it("projects an XZ floor grid in front of the lens", () => {
+  const ahead: Rigid = { rotation: pose.rotation, translation: [0, 0, 2] };
+  const lines = floorGrid(lens, ahead, project, 1, 1);
+  expect(lines.length).toBeGreaterThan(0);
+  expect(lines.every((line) => line.length === 2)).toBe(true);
+  const center = lines.find((line) => line[0]?.u === 500 && line[0]?.v === 400 && line[1]?.u === 1000);
+  expect(center).toEqual([
+    { u: 500, v: 400 },
+    { u: 1000, v: 400 },
+  ]);
 });
 
 it("maps the fitted bitmap center and ignores the letterbox", () => {

@@ -1,6 +1,17 @@
 import { expect, it } from "vitest";
 import type { Lens, Rigid } from "./anchors";
-import { debugFigures, forgetStream, parseSample, parseSceneMessage, poseForBody, projectSent, rememberSample, sceneMessage } from "./scene";
+import {
+  debugFigures,
+  FIXTURE_AXIS_M,
+  fixtureFigures,
+  forgetStream,
+  parseSample,
+  parseSceneMessage,
+  poseForBody,
+  projectSent,
+  rememberSample,
+  sceneMessage,
+} from "./scene";
 
 function round(pixel: { u: number; v: number } | undefined) {
   return pixel ? { u: Math.round(pixel.u), v: Math.round(pixel.v) } : pixel;
@@ -122,20 +133,25 @@ it("hides rigid bodies and sent data on their own switches, and draws a rod cent
 });
 
 it("puts debug points, two turned bodies, and a rod in front of the camera", () => {
-  const drawn = projectSent(lens, identity, debugFigures(), layers);
+  const drawn = projectSent(lens, identity, debugFigures(), layers, undefined, 0.03);
   expect(drawn.dots).toHaveLength(4);
   expect(drawn.lines).toHaveLength(1);
   expect(drawn.fins.map((fin) => fin.name)).toEqual(["x", "y", "z"]);
-  const tips = drawn.triads.map((triad) => ({
-    name: triad.name,
-    right: (triad.arrows.find((arrow) => arrow.name === "x")?.tip.u ?? 0) > triad.origin.u,
-    down: (triad.arrows.find((arrow) => arrow.name === "x")?.tip.v ?? 0) > triad.origin.v,
-  }));
+  expect(drawn.triads).toHaveLength(2);
+  const tips = drawn.triads.map((triad) => {
+    const x = triad.arrows.find((arrow) => arrow.name === "x");
+    const y = triad.arrows.find((arrow) => arrow.name === "y");
+    return {
+      name: triad.name,
+      right: (x?.tip.u ?? 0) > triad.origin.u,
+      tilted: Math.abs((x?.tip.v ?? 0) - triad.origin.v) > 1 || Math.abs((y?.tip.u ?? 0) - triad.origin.u) > 1,
+    };
+  });
   expect(tips).toEqual([
-    { name: "DebugA", right: true, down: false },
-    { name: "DebugB", right: false, down: true },
+    { name: "DebugA", right: true, tilted: true },
+    { name: "DebugB", right: true, tilted: true },
   ]);
-  const bodies = projectSent(lens, identity, debugFigures(), { bodies: true, external: false });
+  const bodies = projectSent(lens, identity, debugFigures(), { bodies: true, external: false }, undefined, 0.03);
   expect(bodies.triads).toHaveLength(2);
   expect(bodies.dots).toEqual([]);
   expect(bodies.fins).toEqual([]);
@@ -143,6 +159,20 @@ it("puts debug points, two turned bodies, and a rod in front of the camera", () 
   expect(stream.triads).toEqual([]);
   expect(stream.dots).toHaveLength(4);
   expect(stream.fins).toHaveLength(3);
+});
+
+it("puts a world pose at one meter and a nearby rod for the fixture glance", () => {
+  const fixtures = fixtureFigures();
+  expect(fixtures).toEqual([
+    expect.objectContaining({ stream: "debug/body", frame: "mocap_world", kind: "pose", position: [1, 1, 1] }),
+    expect.objectContaining({ stream: "debug/rod", frame: "mocap_world", kind: "posture" }),
+  ]);
+  const drawn = projectSent(lens, identity, fixtures, { bodies: false, external: true }, undefined, FIXTURE_AXIS_M);
+  expect(drawn.triads).toHaveLength(1);
+  expect(drawn.lines).toHaveLength(1);
+  expect(drawn.fins).toHaveLength(3);
+  expect(round(drawn.triads[0]?.origin)).toEqual({ u: 960, v: 880 });
+  expect(round(drawn.triads[0]?.arrows.find((arrow) => arrow.name === "x")?.tip)).toEqual({ u: 1024, v: 880 });
 });
 
 it("rejects a posture whose stations disagree", () => {

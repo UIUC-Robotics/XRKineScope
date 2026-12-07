@@ -193,6 +193,7 @@ it("sends picture look changes to a connected phone and to one that joins later"
       contrast: 0,
       opacity: 0.25,
       debug: false,
+      fixture: false,
       stream: true,
       origin: false,
       bodies: false,

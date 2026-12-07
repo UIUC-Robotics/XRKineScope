@@ -37,6 +37,7 @@ function look(contrast: number) {
     contrast,
     opacity: 1,
     debug: false,
+    fixture: false,
     stream: true,
     origin: false,
     bodies: false,

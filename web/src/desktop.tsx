@@ -59,7 +59,7 @@ const RING_MIN = 4;
 const RING_MAX = 240;
 const RING_STEP = 2;
 
-type Glance = "off" | "imu" | "items";
+type Glance = "off" | "imu" | "items" | "rig";
 
 type Freeze = {
   image: RgbaImage;
@@ -395,6 +395,7 @@ function DesktopApp() {
       freeze ? [] : samples,
       {
         debug: glance === "items",
+        fixture: glance === "rig",
         stream: showStream,
         origin: showOrigin,
         bodies: showBodies,
@@ -444,6 +445,7 @@ function DesktopApp() {
       contrast: contrastRef.current,
       opacity: opacityRef.current,
       debug: glanceRef.current === "items",
+      fixture: glanceRef.current === "rig",
       stream: streamRef.current,
       origin: originRef.current,
       bodies: bodiesRef.current,
@@ -536,7 +538,7 @@ function DesktopApp() {
     );
   }
 
-  // shortcut: two taps within 400 ms cycle motion, debug figures, then clear. Marker clicks keep the picture while pairing.
+  // shortcut: two taps within 400 ms cycle motion, debug figures, world fixtures, then clear. Marker clicks keep the picture while pairing.
   function onCanvasClick(event: MouseEvent<HTMLCanvasElement>) {
     if (clickable) {
       onPictureClick(event);
@@ -548,7 +550,14 @@ function DesktopApp() {
       return;
     }
     lastTap.current = 0;
-    const next: Glance = glanceRef.current === "off" ? "imu" : glanceRef.current === "imu" ? "items" : "off";
+    const next: Glance =
+      glanceRef.current === "off"
+        ? "imu"
+        : glanceRef.current === "imu"
+          ? "items"
+          : glanceRef.current === "items"
+            ? "rig"
+            : "off";
     glanceRef.current = next;
     setGlance(next);
   }
@@ -1067,6 +1076,7 @@ function DesktopApp() {
           </label>
           {glance === "imu" ? <p className="count">Phone motion</p> : null}
           {glance === "items" ? <p className="count">Debug figures</p> : null}
+          {glance === "rig" ? <p className="count">World fixtures</p> : null}
         </div>
         {freeze && bodyPick ? (
           <>

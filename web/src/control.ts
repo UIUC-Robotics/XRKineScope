@@ -27,6 +27,7 @@ export type PictureLook = {
   readonly contrast: number;
   readonly opacity: number;
   readonly debug: boolean;
+  readonly fixture: boolean;
   readonly stream: boolean;
   readonly origin: boolean;
   readonly bodies: boolean;
@@ -86,6 +87,7 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   if (typeof contrast !== "number" || !Number.isFinite(contrast) || contrast < 0 || contrast > 2) return null;
   if (typeof opacity !== "number" || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) return null;
   if (typeof debug !== "boolean" || typeof stream !== "boolean") return null;
+  const fixture = value.fixture === undefined ? false : value.fixture;
   const origin = value.origin === undefined ? true : value.origin;
   const bodies = value.bodies === undefined ? true : value.bodies;
   const axes = value.axes === undefined ? bodies : value.axes;
@@ -93,12 +95,18 @@ export function readLook(value: Record<string, unknown>): PictureLook | null {
   const axisM = value.axisM === undefined ? AXIS_M : value.axisM;
   const finM = value.finM === undefined ? FIN_M : value.finM;
   const markerPx = value.markerPx === undefined ? MARKER_PX : value.markerPx;
-  if (typeof origin !== "boolean" || typeof bodies !== "boolean" || typeof axes !== "boolean" || typeof markers !== "boolean") {
+  if (
+    typeof fixture !== "boolean" ||
+    typeof origin !== "boolean" ||
+    typeof bodies !== "boolean" ||
+    typeof axes !== "boolean" ||
+    typeof markers !== "boolean"
+  ) {
     return null;
   }
   if (!glyphInRange(axisM, AXIS_MIN_M, AXIS_MAX_M) || !glyphInRange(finM, FIN_MIN_M, FIN_MAX_M)) return null;
   if (!glyphInRange(markerPx, MARKER_MIN_PX, MARKER_MAX_PX)) return null;
-  return { contrast, opacity, debug, stream, origin, bodies, axes, markers, axisM, finM, markerPx };
+  return { contrast, opacity, debug, fixture, stream, origin, bodies, axes, markers, axisM, finM, markerPx };
 }
 
 function glyphInRange(value: unknown, min: number, max: number): value is number {

@@ -204,6 +204,9 @@ test.describe("phone motion", () => {
     await page.waitForTimeout(450);
     await picture.dblclick({ position: spot });
     await expect(figures).toHaveCount(0);
+    await page.waitForTimeout(450);
+    await picture.dblclick({ position: spot });
+    await expect(figures).toHaveCount(0);
   });
 });
 
@@ -283,7 +286,7 @@ test("a connected phone shows on the desktop and takes the shutter from there", 
   await phone.close();
 });
 
-test("double-tapping the desktop picture cycles motion, figures, then clear", async ({ page, context }) => {
+test("double-tapping the desktop picture cycles motion, figures, fixtures, then clear", async ({ page, context }) => {
   const phone = await context.newPage();
   await phone.setViewportSize({ width: 390, height: 844 });
   await openPhone(phone, "lab-cam");
@@ -302,6 +305,11 @@ test("double-tapping the desktop picture cycles motion, figures, then clear", as
   await expect(page.getByText("No motion from the phone.")).toHaveCount(0);
   await page.waitForTimeout(450);
   await picture.dblclick({ position: spot });
+  await expect(page.getByText("World fixtures")).toBeVisible();
+  await expect(page.getByText("Debug figures")).toHaveCount(0);
+  await page.waitForTimeout(450);
+  await picture.dblclick({ position: spot });
+  await expect(page.getByText("World fixtures")).toHaveCount(0);
   await expect(page.getByText("Debug figures")).toHaveCount(0);
   await expect(page.getByText("Phone motion")).toHaveCount(0);
   await phone.close();

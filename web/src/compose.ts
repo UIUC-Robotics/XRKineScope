@@ -40,6 +40,7 @@ export function takeNeedsBake(
     if (look.contrast !== 1) return true;
     if (look.opacity <= 0) continue;
     if (look.debug && look.stream) return true;
+    if (look.fixture && extrinsic !== null) return true;
     const drawn = extrinsic !== null || markers.length > 0 || scenes.length > 0;
     if (drawn && (look.origin || look.bodies || look.axes || look.markers || look.stream)) return true;
   }
@@ -225,6 +226,7 @@ function paintOverlayRgb(
 ): void {
   const ink = glyphInk(markerPx, glyphPx);
   const shaft = ink.line / 2;
+  for (const points of overlay.grid) strokePath(rgb, width, height, points, [138, 144, 152], opacity, ink.px / 2, false);
   for (const pixel of overlay.dots) fillMarked(rgb, width, height, pixel.u, pixel.v, ink.radius, CREAM, opacity);
   for (let index = 0; index < overlay.bodies.length; index += 1) {
     const body = overlay.bodies[index];
@@ -254,12 +256,42 @@ function paintOverlayRgb(
     for (const arrow of triad.arrows) strokeArrow(rgb, width, height, triad.origin, arrow.tip, AXIS[arrow.name], opacity, ink.line);
   }
   const axes = overlay.axes;
-  if (!axes) return;
-  if (axes.ring > 0) {
-    fillCircle(rgb, width, height, axes.origin.u, axes.origin.v, axes.ring, HUB, opacity);
-    fillRing(rgb, width, height, axes.origin.u, axes.origin.v, axes.ring, ink.line, INK, opacity);
+  if (axes) {
+    if (axes.ring > 0) {
+      fillCircle(rgb, width, height, axes.origin.u, axes.origin.v, axes.ring, HUB, opacity);
+      fillRing(rgb, width, height, axes.origin.u, axes.origin.v, axes.ring, ink.line, INK, opacity);
+    }
+    for (const arrow of axes.arrows) strokeArrow(rgb, width, height, axes.origin, arrow.tip, AXIS[arrow.name], opacity, ink.line);
   }
-  for (const arrow of axes.arrows) strokeArrow(rgb, width, height, axes.origin, arrow.tip, AXIS[arrow.name], opacity, ink.line);
+  if (overlay.caption) paintCaptionRgb(rgb, width, height, overlay.caption, opacity, ink.px);
+}
+
+function paintCaptionRgb(rgb: Uint8Array, width: number, height: number, caption: string, opacity: number, px: number): void {
+  if (typeof OffscreenCanvas === "undefined") return;
+  const size = Math.max(12, Math.round(14 * px));
+  const pad = Math.max(4, Math.round(8 * px));
+  const canvas = new OffscreenCanvas(Math.min(width, Math.ceil(caption.length * size)), Math.min(height, Math.ceil(size * 2)));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = `${size}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  ctx.strokeStyle = "#1a1c20";
+  ctx.fillStyle = "#eceae4";
+  ctx.strokeText(caption, 0, size);
+  ctx.fillText(caption, 0, size);
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < image.height; y += 1) {
+    for (let x = 0; x < image.width; x += 1) {
+      const src = (y * image.width + x) * 4;
+      const alpha = ((image.data[src + 3] ?? 0) / 255) * opacity;
+      if (!(alpha > 0)) continue;
+      const dx = pad + x;
+      const dy = pad + y;
+      if (dx < 0 || dy < 0 || dx >= width || dy >= height) continue;
+      blend(rgb, (dy * width + dx) * 3, [image.data[src] ?? 0, image.data[src + 1] ?? 0, image.data[src + 2] ?? 0], alpha);
+    }
+  }
 }
 
 function strokeArrow(

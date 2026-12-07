@@ -1,5 +1,6 @@
 import {
   cameraAt,
+  floorGrid,
   originAxes,
   project,
   rigidBodyName,
@@ -11,11 +12,22 @@ import {
   type Rigid,
 } from "./anchors";
 import { sameFrameShape } from "./camera";
-import { debugFigures, poseForBody, projectSent, type Place, type SceneSample, type SentDraw } from "./scene";
+import {
+  DEBUG_POSE_AXIS_M,
+  debugFigures,
+  FIXTURE_AXIS_M,
+  fixtureFigures,
+  poseForBody,
+  projectSent,
+  type Place,
+  type SceneSample,
+  type SentDraw,
+} from "./scene";
 import type { CalibrationCache } from "./session";
 
 export type OverlayLook = {
   readonly debug: boolean;
+  readonly fixture?: boolean;
   readonly stream: boolean;
   readonly origin: boolean;
   readonly bodies: boolean;
@@ -39,10 +51,13 @@ export type OverlayDraw = {
   readonly axes: ReturnType<typeof originAxes>;
   readonly bodies: readonly BodyMark[];
   readonly sent: SentDraw;
+  readonly grid: readonly (readonly Pixel[])[];
+  readonly caption: string | null;
 };
 
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
+const GRID_COLOR = "#8a9098";
 const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
 const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [], stations: [] };
 
@@ -56,13 +71,13 @@ export function projectOverlay(
   look: OverlayLook,
   place: Place = project,
 ): OverlayDraw {
-  const empty: OverlayDraw = { dots: [], axes: null, bodies: [], sent: EMPTY_SENT };
+  const empty: OverlayDraw = { dots: [], axes: null, bodies: [], sent: EMPTY_SENT, grid: [], caption: null };
   const fitted =
     extrinsic && sameFrameShape(width, height, extrinsic.width, extrinsic.height) ? extrinsic.pose : null;
+  const fixture = look.fixture === true;
   const lens = cache ? scaledLens(cache, width, height) : look.debug ? standInLens(width, height) : null;
   if (!lens || (!fitted && !look.debug)) return empty;
   const pose = fitted && extrinsic ? followBody(fitted, extrinsic, samples) : STAND_IN;
-  const drawn = look.debug && look.stream ? [...samples, ...debugFigures()] : samples;
   const dots: Pixel[] = [];
   if (look.markers && markers) {
     for (const marker of markers) {
@@ -71,11 +86,54 @@ export function projectOverlay(
       if (pixel) dots.push(pixel);
     }
   }
+  let sent = projectSent(lens, pose, samples, { bodies: look.axes, external: look.stream }, place, look.axisM, look.finM);
+  let axes = look.origin ? originAxes(lens, pose, place) : null;
+  let grid: readonly (readonly Pixel[])[] = [];
+  let caption: string | null = null;
+  if (look.debug && look.stream) {
+    const debug = projectSent(
+      lens,
+      pose,
+      debugFigures(),
+      { bodies: true, external: true },
+      place,
+      DEBUG_POSE_AXIS_M,
+      look.finM,
+    );
+    sent = joinSent(sent, debug);
+    caption = "Fixture";
+  }
+  if (fixture && fitted) {
+    const fixtures = projectSent(
+      lens,
+      pose,
+      fixtureFigures(),
+      { bodies: false, external: true },
+      place,
+      FIXTURE_AXIS_M,
+      look.finM,
+    );
+    sent = joinSent(sent, fixtures);
+    if (!axes) axes = originAxes(lens, pose, place);
+    grid = floorGrid(lens, pose, place);
+  }
   return {
     dots,
-    axes: look.origin ? originAxes(lens, pose, place) : null,
+    axes,
     bodies: look.bodies && markers ? rigidBodies(lens, pose, markers, place) : [],
-    sent: projectSent(lens, pose, drawn, { bodies: look.axes, external: look.stream }, place, look.axisM, look.finM),
+    sent,
+    grid,
+    caption,
+  };
+}
+
+function joinSent(left: SentDraw, right: SentDraw): SentDraw {
+  return {
+    dots: [...left.dots, ...right.dots],
+    lines: [...left.lines, ...right.lines],
+    triads: [...left.triads, ...right.triads],
+    fins: [...left.fins, ...right.fins],
+    stations: [...left.stations, ...right.stations],
   };
 }
 
@@ -124,6 +182,11 @@ export function paintOverlay(
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.fillStyle = "#eceae4";
+  if (overlay.grid.length > 0) {
+    ctx.strokeStyle = GRID_COLOR;
+    ctx.lineWidth = px;
+    for (const points of overlay.grid) strokePath(ctx, points);
+  }
   for (const pixel of overlay.dots) fillDot(ctx, pixel, radius);
   drawBodies(ctx, overlay.bodies, px, radius);
   drawSent(ctx, overlay.sent, px, line, radius);
@@ -147,6 +210,7 @@ export function paintOverlay(
       ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
     }
   }
+  if (overlay.caption) paintCaption(ctx, overlay.caption, px);
   ctx.restore();
 }
 
@@ -227,6 +291,17 @@ function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, lin
   for (const triad of sent.triads) {
     for (const arrow of triad.arrows) strokeArrow(ctx, AXIS_COLOR[arrow.name], triad.origin, arrow.tip, line);
   }
+}
+
+function paintCaption(ctx: CanvasRenderingContext2D, caption: string, px: number) {
+  const x = 12 * px;
+  const y = 22 * px;
+  ctx.font = `${14 * px}px sans-serif`;
+  ctx.lineWidth = Math.max(1, px);
+  ctx.strokeStyle = "#1a1c20";
+  ctx.fillStyle = "#eceae4";
+  ctx.strokeText(caption, x, y);
+  ctx.fillText(caption, x, y);
 }
 
 function fillFin(ctx: CanvasRenderingContext2D, fin: SentDraw["fins"][number]) {
