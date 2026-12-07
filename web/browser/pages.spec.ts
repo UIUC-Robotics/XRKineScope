@@ -167,7 +167,10 @@ test("typing a phone id waits until the id is finished", async ({ page }) => {
 test.describe("phone motion", () => {
   test.use({ permissions: ["camera", "accelerometer", "gyroscope"] });
 
-  test("double-tapping the phone picture shows the motion lines", async ({ page }) => {
+  test("double-tapping the phone picture shows the motion lines", async ({ page, context }) => {
+    const desktop = await context.newPage();
+    await desktop.goto("/");
+    await expect(desktop.getByRole("switch", { name: "Stream" })).toBeChecked();
     await page.setViewportSize({ width: 390, height: 844 });
     await openPhone(page, "lab-cam");
     const picture = page.locator("video.fill");
