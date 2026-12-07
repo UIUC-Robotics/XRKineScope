@@ -13,6 +13,11 @@ export type TimedScene = { readonly date: number; readonly samples: readonly Sce
 const CREAM: Rgb = [236, 234, 228];
 const INK: Rgb = [26, 28, 32];
 const HUB: Rgb = [255, 31, 31];
+const GRID_RGB = {
+  positive: [174, 182, 192],
+  negative: [110, 117, 126],
+  neutral: [138, 144, 152],
+} as const satisfies Record<"positive" | "negative" | "neutral", Rgb>;
 const AXIS = { x: [255, 90, 90], y: [61, 220, 132], z: [106, 183, 255] } as const;
 const BODY: readonly Rgb[] = [
   [106, 183, 255],
@@ -227,7 +232,9 @@ function paintOverlayRgb(
 ): void {
   const ink = glyphInk(markerPx, glyphPx);
   const shaft = ink.line / 2;
-  for (const points of overlay.grid) strokePath(rgb, width, height, points, [138, 144, 152], opacity, ink.px / 2, false);
+  for (const stroke of overlay.grid) {
+    strokePath(rgb, width, height, stroke.points, GRID_RGB[stroke.polarity], opacity, ink.px / 2, false);
+  }
   for (const pixel of overlay.dots) fillMarked(rgb, width, height, pixel.u, pixel.v, ink.radius, CREAM, opacity);
   for (let index = 0; index < overlay.bodies.length; index += 1) {
     const body = overlay.bodies[index];
