@@ -74,7 +74,7 @@ With the camera on, double-tap the picture within about 400 ms to cycle debug vi
 
 1. **Phone motion** — live IMU text (acceleration with gravity, linear acceleration when the phone reports it, and rotation rate). The phone may ask for motion permission the first time.
 2. **Debug figures** — fixed camera-frame points, two short orientation triads, and a rod that runs from one body to the other. Labels mark rigidbody 1, rigidbody 2, p1–p4, and posture. The overlay is captioned **Fixture, static to screen** so it is clear these do not follow Motive or the phone body. Stream must be on to show them and to bake them into a still or clip.
-3. **World fixtures** — origin axes, an XZ floor grid, a pose at `(1, 1, 1)` m with 10 cm axes, and a nearby rod. These sit in mocap world and move with the calibrated camera, so they need a saved lens and Space sync. Use this glance to check communication, calibration, and that a recording can bake projected data.
+3. **World fixtures** — origin axes, an XZ floor grid, a pose at `(1, 1, 1)` m with 10 cm axes, and a nearby rod. These sit in mocap world and move with the calibrated camera. They need a saved lens, Space sync, and a live pose for the camera rigid body. Use this glance to check communication, calibration, and that a recording can bake projected data.
 
 Leave the checkerboard in place and carry the phone. The board is 9 by 6 inner corners and 25 mm squares. Tap **Calibration**. The camera buttons go away, and the choices are **Collect**, **Undo**, **Reset**, and **Complete**.
 
@@ -94,7 +94,7 @@ On a desktop browser with a headset attached, open `/vr.html`. The desktop **VR 
 
 Leave the phone fixed. The computer picture is the phone frame with the saved lens removed. Open the printed http address. The page listens to Motive's NatNet multicast `239.255.42.99:1511` and lists those markers. The set named `all` is omitted because it repeats the others. Unlabeled markers are listed too.
 
-Click **Space sync** before you click the picture. The page freezes that frame and the marker list. If a pose is already saved for this frame size, **Origin** draws red, green, and blue arrows from world zero, each 30 cm. **Rigid bodies** draws the Motive marker sets. **Marker positions** draws the unlabeled cloud. Those layers start on. Turn one off to hide that layer. Clicks outside that mode do nothing.
+Click **Space sync** before you click the picture. The page freezes that frame and the marker list. When a pose is already saved for this frame size and that camera's rigid body has a live pose, **Origin** draws red, green, and blue arrows from world zero. Those arrows start at 30 cm. **Rigid bodies** draws the Motive marker sets. **Marker positions** draws the unlabeled cloud. Those layers start on. Turn one off to hide that layer. Clicks outside that mode do nothing.
 
 Each phone uses the ID typed on its page. The desktop lists the phones that are connected. Pick one to see its picture. Take image and Record go to that phone. The phones share one Motive marker cloud.
 
