@@ -122,8 +122,9 @@ function paintOverlayRgb(rgb: Uint8Array, width: number, height: number, overlay
   }
   const axes = overlay.axes;
   if (!axes) return;
-  fillCircle(rgb, width, height, axes.origin.u, axes.origin.v, 3, [255, 255, 255], opacity);
   for (const arrow of axes.arrows) strokeArrow(rgb, width, height, axes.origin, arrow.tip, AXIS[arrow.name], opacity, line);
+  fillCircle(rgb, width, height, axes.origin.u, axes.origin.v, 20.5, [26, 28, 32], opacity);
+  fillCircle(rgb, width, height, axes.origin.u, axes.origin.v, 18, [255, 31, 31], opacity);
 }
 
 function strokeArrow(

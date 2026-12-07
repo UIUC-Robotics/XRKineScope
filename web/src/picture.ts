@@ -105,10 +105,6 @@ export function paintOverlay(
   drawSent(ctx, overlay.sent, px, line);
   const axes = overlay.axes;
   if (axes && axes.arrows.length > 0) {
-    ctx.beginPath();
-    ctx.fillStyle = "#ffffff";
-    ctx.arc(axes.origin.u, axes.origin.v, 3 * px, 0, Math.PI * 2);
-    ctx.fill();
     ctx.font = `${14 * px}px sans-serif`;
     for (const arrow of axes.arrows) {
       const color = AXIS_COLOR[arrow.name];
@@ -117,6 +113,14 @@ export function paintOverlay(
       ctx.fillStyle = color;
       ctx.fillText(arrow.name, arrow.tip.u + Math.cos(angle) * line * 8, arrow.tip.v + Math.sin(angle) * line * 8);
     }
+    const hub = 18 * px;
+    ctx.beginPath();
+    ctx.fillStyle = "#ff1f1f";
+    ctx.arc(axes.origin.u, axes.origin.v, hub, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2.5 * px;
+    ctx.strokeStyle = "#1a1c20";
+    ctx.stroke();
   }
   ctx.restore();
 }
