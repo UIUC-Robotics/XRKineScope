@@ -90,6 +90,8 @@ function DesktopApp() {
   const [showAxes, setShowAxes] = useState(true);
   const [showMarkers, setShowMarkers] = useState(true);
   const [showStream, setShowStream] = useState(true);
+  const [gridCartesian, setGridCartesian] = useState(false);
+  const [gridCylinder, setGridCylinder] = useState(false);
   const [dataOpacity, setDataOpacity] = useState(0.8);
   const [contrast, setContrast] = useState(1);
   const [freeze, setFreeze] = useState<Freeze | null>(null);
@@ -123,6 +125,10 @@ function DesktopApp() {
   contrastRef.current = contrast;
   const streamRef = useRef(showStream);
   streamRef.current = showStream;
+  const gridCartesianRef = useRef(gridCartesian);
+  gridCartesianRef.current = gridCartesian;
+  const gridCylinderRef = useRef(gridCylinder);
+  gridCylinderRef.current = gridCylinder;
   const originRef = useRef(showOrigin);
   originRef.current = showOrigin;
   const bodiesRef = useRef(showBodies);
@@ -401,8 +407,8 @@ function DesktopApp() {
         bodies: showBodies,
         axes: showAxes,
         markers: showMarkers,
-        gridCartesian: false,
-        gridCylinder: false,
+        gridCartesian,
+        gridCylinder,
         axisM,
         finM,
       },
@@ -419,7 +425,7 @@ function DesktopApp() {
       failedBodies.length > 0 ? failedBodies : scene.bodies,
       { opacity: dataOpacity, contrast, markerPx },
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showAxes, showMarkers, showStream, attempt, attemptAnchors, dataOpacity, contrast, glance, axisM, finM, markerPx]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showAxes, showMarkers, showStream, gridCartesian, gridCylinder, attempt, attemptAnchors, dataOpacity, contrast, glance, axisM, finM, markerPx]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -431,7 +437,7 @@ function DesktopApp() {
     const ws = linkRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify(currentLook()));
-  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showAxes, showMarkers, axisM, finM, markerPx]);
+  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showAxes, showMarkers, gridCartesian, gridCylinder, axisM, finM, markerPx]);
 
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
@@ -453,6 +459,8 @@ function DesktopApp() {
       bodies: bodiesRef.current,
       axes: axesRef.current,
       markers: markersRef.current,
+      gridCartesian: gridCartesianRef.current,
+      gridCylinder: gridCylinderRef.current,
       axisM: axisRef.current,
       finM: finRef.current,
       markerPx: markerRef.current,
@@ -1083,6 +1091,27 @@ function DesktopApp() {
             Stream
             <input type="checkbox" role="switch" checked={showStream} onChange={(event) => setShowStream(event.target.checked)} />
           </label>
+          <details className="advanced">
+            <summary>Advanced tools</summary>
+            <label>
+              Grid (Cartesian)
+              <input
+                type="checkbox"
+                role="switch"
+                checked={gridCartesian}
+                onChange={(event) => setGridCartesian(event.target.checked)}
+              />
+            </label>
+            <label>
+              Grid (Cylinder)
+              <input
+                type="checkbox"
+                role="switch"
+                checked={gridCylinder}
+                onChange={(event) => setGridCylinder(event.target.checked)}
+              />
+            </label>
+          </details>
           {glance === "imu" ? <p className="count">Phone motion</p> : null}
           {glance === "items" ? <p className="count">Debug figures</p> : null}
           {glance === "rig" ? <p className="count">World fixtures</p> : null}
