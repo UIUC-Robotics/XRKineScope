@@ -5,8 +5,17 @@ import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewD
 import { phoneReconnectMs } from "./link";
 import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
 import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
-import { formatMotion, motionSample } from "./motion";
-import { DEBUG_CAPTION, DEBUG_POSE_AXIS_M, debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { formatMocap, formatMotion, joinMotion, motionSample } from "./motion";
+import {
+  DEBUG_CAPTION,
+  DEBUG_POSE_AXIS_M,
+  debugFigures,
+  parseSceneMessage,
+  poseForBody,
+  projectSent,
+  type SceneSample,
+  type SentDraw,
+} from "./scene";
 import { overlayPixelScale, paintOverlay, projectDebugTags, projectOverlay, type OverlayDraw } from "./picture";
 import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
@@ -111,12 +120,18 @@ function PhoneApp() {
   const sessionKind = useRef(session.kind);
   sessionKind.current = session.kind;
 
+  function refreshMotionGlance() {
+    const state = motionRef.current;
+    if (state.glance !== "imu") return;
+    setMotion(motionWithMocap(state.lines, extrinsicRef.current, samplesRef.current));
+  }
+
   useEffect(() => {
     const state = motionRef.current;
     const paint = () => {
       state.flush = 0;
       state.lastPaint = performance.now();
-      if (state.glance === "imu") setMotion(state.lines);
+      if (state.glance === "imu") setMotion(motionWithMocap(state.lines, extrinsicRef.current, samplesRef.current));
       const ws = linkRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN || state.lines === state.sent) return;
       state.sent = state.lines;
@@ -199,7 +214,10 @@ function PhoneApp() {
           poseBody && typeof poseBody === "object" && poseBody !== null && "extrinsic" in poseBody
             ? poseBody.extrinsic
             : null;
-        if (!cancelled) extrinsicRef.current = parseExtrinsic(wrapped);
+        if (!cancelled) {
+          extrinsicRef.current = parseExtrinsic(wrapped);
+          refreshMotionGlance();
+        }
       } catch {
         if (!cancelled) dispatch({ type: "load-failed", notice: "Could not load the saved calibration." });
       } finally {
@@ -260,10 +278,14 @@ function PhoneApp() {
         }
         if (isRecord(value) && value.kind === "extrinsic" && value.camera === cameraRef.current) {
           extrinsicRef.current = parseExtrinsic(value.extrinsic);
+          refreshMotionGlance();
           return;
         }
         const scene = parseSceneMessage(value);
-        if (scene) samplesRef.current = scene;
+        if (scene) {
+          samplesRef.current = scene;
+          refreshMotionGlance();
+        }
       };
       ws.onclose = (event) => {
         if (!alive || socket !== ws) return;
@@ -875,7 +897,7 @@ function PhoneApp() {
       setMotion(null);
       return;
     }
-    setMotion(state.lines);
+    setMotion(motionWithMocap(state.lines, extrinsicRef.current, samplesRef.current));
     if (state.listening) return;
     void enableMotion();
   }
@@ -1219,6 +1241,19 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   if (error instanceof Error) return error.name;
   return "The camera request failed.";
+}
+
+function motionWithMocap(imu: string, extrinsic: Extrinsic | null, samples: readonly SceneSample[]): string {
+  const body = extrinsic?.body ?? null;
+  if (!body) return imu;
+  const pose = poseForBody(samples, body);
+  if (!pose) return imu;
+  const mocap = formatMocap({
+    name: body,
+    position: pose.translation,
+    quaternion: [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w],
+  });
+  return joinMotion(imu, mocap) ?? imu;
 }
 
 function readStoredCamera(): string {

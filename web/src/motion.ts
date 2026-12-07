@@ -29,6 +29,12 @@ export function motionSample(event: MotionEvent): MotionSample {
   };
 }
 
+export type MocapReading = {
+  name: string;
+  position: readonly [number, number, number];
+  quaternion: readonly [number, number, number, number];
+};
+
 export function formatMotion(sample: MotionSample, count: number): string {
   return [
     `samples ${count}`,
@@ -37,6 +43,21 @@ export function formatMotion(sample: MotionSample, count: number): string {
     `linear ${triple(sample.acceleration)}`,
     `rate ${rate(sample.rotationRadPerSec)} rad/s`,
   ].join("\n");
+}
+
+export function formatMocap(reading: MocapReading): string {
+  const [x, y, z] = reading.position;
+  const [qx, qy, qz, qw] = reading.quaternion;
+  return [
+    `mocap ${reading.name}`,
+    `position ${fixed(x)} ${fixed(y)} ${fixed(z)} m`,
+    `quaternion ${fixed(qx)} ${fixed(qy)} ${fixed(qz)} ${fixed(qw)}`,
+  ].join("\n");
+}
+
+export function joinMotion(imu: string | null, mocap: string | null): string | null {
+  if (imu && mocap) return `${imu}\n${mocap}`;
+  return imu ?? mocap;
 }
 
 function vector(value: Axis | null): Triple | null {

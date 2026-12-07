@@ -72,7 +72,7 @@ The phone page asks for an ID before the camera. Type letters, numbers, `-`, or 
 
 With the camera on, double-tap the picture within about 400 ms to cycle debug views. The same cycle works on the desktop phone picture. A further double-tap clears the glance.
 
-1. **Phone motion** — live IMU text (acceleration with gravity, linear acceleration when the phone reports it, and rotation rate). The phone may ask for motion permission the first time.
+1. **Phone motion** — live IMU text (acceleration with gravity, linear acceleration when the phone reports it, and rotation rate). When the camera rigid body has a live mocap pose, the same glance also shows that body's world position and quaternion. The phone may ask for motion permission the first time.
 2. **Debug figures** — fixed camera-frame points, two short orientation triads, and a rod that runs from one body to the other. Labels mark rigidbody 1, rigidbody 2, p1–p4, and posture. The overlay is captioned **Fixture, static to screen** so it is clear these do not follow Motive or the phone body. Stream must be on to show them and to bake them into a still or clip.
 3. **World fixtures** — origin axes, an XZ floor grid, a pose at `(1, 1, 1)` m with 10 cm axes, and a nearby rod. These sit in mocap world and move with the calibrated camera. They need a saved lens, Space sync, and a live pose for the camera rigid body. Use this glance to check communication, calibration, and that a recording can bake projected data.
 

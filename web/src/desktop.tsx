@@ -51,6 +51,7 @@ import {
 } from "./control";
 import { undistortImageData } from "./detect";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
+import { formatMocap, joinMotion } from "./motion";
 import { bodyPoses, parseSceneMessage, poseForBody, type SceneSample } from "./scene";
 import { applyContrast } from "./tone";
 import "./styles.css";
@@ -869,7 +870,13 @@ function DesktopApp() {
           />
         ) : null}
         {glance === "imu" ? (
-          <pre className="motion">{(selected && motions.get(selected)) || "No motion from the phone."}</pre>
+          <pre className="motion">
+            {motionGlanceText(
+              selected ? motions.get(selected) : undefined,
+              extrinsic?.body ?? (selected ? saved.find((camera) => camera.id === selected)?.body ?? null : null),
+              samples,
+            )}
+          </pre>
         ) : null}
         {rings.map((ring) => (
           <div
@@ -1337,6 +1344,23 @@ async function readJson(res: Response): Promise<unknown> {
 
 function cameraLabel(id: string, cameras: readonly CameraSummary[]): string {
   return cameras.find((camera) => camera.id === id)?.body ?? id;
+}
+
+function motionGlanceText(
+  imu: string | undefined,
+  body: string | null,
+  samples: readonly SceneSample[],
+): string {
+  const pose = body ? poseForBody(samples, body) : null;
+  const mocap =
+    body && pose
+      ? formatMocap({
+          name: body,
+          position: pose.translation,
+          quaternion: [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w],
+        })
+      : null;
+  return joinMotion(imu ?? null, mocap) ?? "No motion from the phone.";
 }
 
 function summariesFrom(value: unknown): CameraSummary[] {
