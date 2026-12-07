@@ -37,6 +37,7 @@ import {
   AXIS_M,
   AXIS_MAX_M,
   AXIS_MIN_M,
+  FIN_M,
   MARKER_MAX_PX,
   MARKER_MIN_PX,
   MARKER_PX,
@@ -106,6 +107,7 @@ function DesktopApp() {
   const [glance, setGlance] = useState<Glance>("off");
   const [motions, setMotions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [axisM, setAxisM] = useState(AXIS_M);
+  const [finM, setFinM] = useState(FIN_M);
   const [markerPx, setMarkerPx] = useState(MARKER_PX);
   const pictureRef = useRef<HTMLCanvasElement | null>(null);
   const matchingRef = useRef(false);
@@ -129,6 +131,8 @@ function DesktopApp() {
   markersRef.current = showMarkers;
   const axisRef = useRef(axisM);
   axisRef.current = axisM;
+  const finRef = useRef(finM);
+  finRef.current = finM;
   const markerRef = useRef(markerPx);
   markerRef.current = markerPx;
   const linkRef = useRef<WebSocket | null>(null);
@@ -395,6 +399,7 @@ function DesktopApp() {
         axes: showAxes,
         markers: showMarkers,
         axisM,
+        finM,
       },
     );
     const failedBodies =
@@ -409,7 +414,7 @@ function DesktopApp() {
       failedBodies.length > 0 ? failedBodies : scene.bodies,
       { opacity: dataOpacity, contrast, markerPx },
     );
-  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showAxes, showMarkers, showStream, attempt, attemptAnchors, dataOpacity, contrast, glance, axisM, markerPx]);
+  }, [bitmap, freeze, cache, extrinsic, markers, samples, showOrigin, showBodies, showAxes, showMarkers, showStream, attempt, attemptAnchors, dataOpacity, contrast, glance, axisM, finM, markerPx]);
 
   useEffect(() => {
     const onResize = () => setLayout((value) => value + 1);
@@ -421,7 +426,7 @@ function DesktopApp() {
     const ws = linkRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify(currentLook()));
-  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showAxes, showMarkers, axisM, markerPx]);
+  }, [dataOpacity, contrast, glance, showStream, showOrigin, showBodies, showAxes, showMarkers, axisM, finM, markerPx]);
 
   function sendCommand(command: CaptureCommand) {
     const ws = linkRef.current;
@@ -443,6 +448,7 @@ function DesktopApp() {
       axes: axesRef.current,
       markers: markersRef.current,
       axisM: axisRef.current,
+      finM: finRef.current,
       markerPx: markerRef.current,
     };
   }
@@ -456,10 +462,21 @@ function DesktopApp() {
       if (!(target instanceof Node) || !stage.contains(target)) return;
       if (target instanceof HTMLElement && target.closest("button, a, input, select, textarea, .wait")) return;
       event.preventDefault();
-      const next = scrollGlyphs(axisRef.current, markerRef.current, event.deltaX, event.deltaY, event.shiftKey, event.deltaMode);
+      const next = scrollGlyphs(
+        axisRef.current,
+        finRef.current,
+        markerRef.current,
+        event.deltaX,
+        event.deltaY,
+        event.shiftKey,
+        event.altKey,
+        event.deltaMode,
+      );
       axisRef.current = next.axisM;
+      finRef.current = next.finM;
       markerRef.current = next.markerPx;
       setAxisM(next.axisM);
+      setFinM(next.finM);
       setMarkerPx(next.markerPx);
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -996,6 +1013,20 @@ function DesktopApp() {
               step="any"
               value={axisM}
               onChange={(event) => setAxisM(event.target.valueAsNumber)}
+            />
+          </label>
+          <label className="tune">
+            <span>
+              Fins
+              <span>{Math.round(finM * 100)} cm</span>
+            </span>
+            <input
+              type="range"
+              min={AXIS_MIN_M}
+              max={AXIS_MAX_M}
+              step="any"
+              value={finM}
+              onChange={(event) => setFinM(event.target.valueAsNumber)}
             />
           </label>
           <label className="tune">

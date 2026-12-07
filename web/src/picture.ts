@@ -22,6 +22,7 @@ export type OverlayLook = {
   readonly axes: boolean;
   readonly markers: boolean;
   readonly axisM?: number;
+  readonly finM?: number;
 };
 
 export type GlyphInk = {
@@ -43,7 +44,7 @@ export type OverlayDraw = {
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
 const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
-const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [] };
+const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [], stations: [] };
 
 export function projectOverlay(
   width: number,
@@ -74,7 +75,7 @@ export function projectOverlay(
     dots,
     axes: look.origin ? originAxes(lens, pose, place) : null,
     bodies: look.bodies && markers ? rigidBodies(lens, pose, markers, place) : [],
-    sent: projectSent(lens, pose, drawn, { bodies: look.axes, external: look.stream }, place, look.axisM),
+    sent: projectSent(lens, pose, drawn, { bodies: look.axes, external: look.stream }, place, look.axisM, look.finM),
   };
 }
 
@@ -208,21 +209,19 @@ function drawBodies(ctx: CanvasRenderingContext2D, bodies: readonly BodyMark[], 
 }
 
 function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, line: number, radius: number) {
-  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0) return;
+  if (sent.dots.length === 0 && sent.lines.length === 0 && sent.triads.length === 0 && sent.fins.length === 0 && sent.stations.length === 0) {
+    return;
+  }
   for (const fin of sent.fins) fillFin(ctx, fin);
   ctx.strokeStyle = "#e6e6e6";
   ctx.lineWidth = line;
   for (const points of sent.lines) strokePath(ctx, points);
-  for (const fin of sent.fins) {
-    strokePath(ctx, fin.ribbon, "#ffffff", px, true);
-    ctx.strokeStyle = AXIS_COLOR[fin.name];
-    ctx.lineWidth = 2 * px;
+  for (const fin of sent.fins) strokePath(ctx, fin.ribbon, "#ffffff", px, true);
+  ctx.fillStyle = "#000000";
+  for (const pixel of sent.stations) {
     ctx.beginPath();
-    for (const rib of fin.ribs) {
-      ctx.moveTo(rib.origin.u, rib.origin.v);
-      ctx.lineTo(rib.tip.u, rib.tip.v);
-    }
-    ctx.stroke();
+    ctx.arc(pixel.u, pixel.v, radius, 0, Math.PI * 2);
+    ctx.fill();
   }
   for (const pixel of sent.dots) fillDot(ctx, pixel, radius);
   for (const triad of sent.triads) {
@@ -233,11 +232,8 @@ function drawSent(ctx: CanvasRenderingContext2D, sent: SentDraw, px: number, lin
 function fillFin(ctx: CanvasRenderingContext2D, fin: SentDraw["fins"][number]) {
   if (fin.ribbon.length < 3) return;
   trace(ctx, fin.ribbon, true);
-  ctx.save();
-  ctx.globalAlpha *= 0.3;
   ctx.fillStyle = AXIS_COLOR[fin.name];
   ctx.fill();
-  ctx.restore();
 }
 
 function strokePath(

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Lens, Rigid } from "./anchors";
-import { debugFigures, parseSample, parseSceneMessage, poseForBody, projectSent, rememberSample, sceneMessage } from "./scene";
+import { debugFigures, forgetStream, parseSample, parseSceneMessage, poseForBody, projectSent, rememberSample, sceneMessage } from "./scene";
 
 function round(pixel: { u: number; v: number } | undefined) {
   return pixel ? { u: Math.round(pixel.u), v: Math.round(pixel.v) } : pixel;
@@ -49,6 +49,8 @@ it("keeps the latest sample per stream and drops a bad one", () => {
   expect(rememberSample(samples, { ...wand, data: { position_m: [0.1, 0, 1], quaternion_xyzw: [0, 0, 0, 1] } })).toBe(true);
   expect(rememberSample(samples, { kind: "pose" })).toBe(false);
   expect(samples.size).toBe(1);
+  expect(forgetStream({ forget: true, stream: "vrpn/Wand" })).toBe("vrpn/Wand");
+  expect(forgetStream(wand)).toBeNull();
   const parsed = parseSceneMessage(JSON.parse(sceneMessage(samples)));
   expect(parsed).toHaveLength(1);
   expect(parsed?.[0]).toMatchObject({ stream: "vrpn/Wand", position: [0.1, 0, 1] });
@@ -91,25 +93,32 @@ it("hides rigid bodies and sent data on their own switches, and draws a rod cent
     },
   };
   const samples = [parseSample(wand)!, parseSample(rod)!];
-  expect(projectSent(lens, identity, samples, { bodies: false, external: false })).toEqual({ dots: [], lines: [], triads: [], fins: [] });
+  expect(projectSent(lens, identity, samples, { bodies: false, external: false })).toEqual({ dots: [], lines: [], triads: [], fins: [], stations: [] });
   const bodies = projectSent(lens, identity, samples, { bodies: true, external: false });
   expect(bodies.triads.map((triad) => triad.name)).toEqual(["Wand"]);
   expect(bodies.lines).toEqual([]);
   expect(bodies.fins).toEqual([]);
   const sent = projectSent(lens, identity, samples, { bodies: false, external: true });
   expect(sent.lines).toEqual([[{ u: 320, v: 240 }, { u: 448, v: 240 }]]);
+  expect(sent.stations.map(round)).toEqual([
+    { u: 320, v: 240 },
+    { u: 448, v: 240 },
+  ]);
   expect(sent.triads).toEqual([]);
   const across = sent.fins.find((fin) => fin.name === "x");
   expect(across?.ribbon.map(round)).toEqual([
     { u: 320, v: 240 },
     { u: 448, v: 240 },
-    { u: 457, v: 240 },
-    { u: 329, v: 240 },
+    { u: 499, v: 240 },
+    { u: 371, v: 240 },
   ]);
   expect(sent.fins.map((fin) => fin.name)).toEqual(["x", "y", "z"]);
   const longer = projectSent(lens, identity, samples, { bodies: true, external: true }, undefined, 0.6);
-  expect(round(longer.fins.find((fin) => fin.name === "x")?.ribbon[3])).toEqual({ u: 422, v: 240 });
+  expect(round(longer.fins.find((fin) => fin.name === "x")?.ribbon[3])).toEqual({ u: 371, v: 240 });
   expect(round(longer.triads[0]?.arrows.find((arrow) => arrow.name === "x")?.tip)).toEqual({ u: 704, v: 240 });
+  const wider = projectSent(lens, identity, samples, { bodies: true, external: true }, undefined, 0.05, 0.16);
+  expect(round(wider.fins.find((fin) => fin.name === "x")?.ribbon[3])).toEqual({ u: 422, v: 240 });
+  expect(round(wider.triads[0]?.arrows.find((arrow) => arrow.name === "x")?.tip)).toEqual({ u: 352, v: 240 });
 });
 
 it("puts debug points, two turned bodies, and a rod in front of the camera", () => {

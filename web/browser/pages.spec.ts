@@ -75,8 +75,8 @@ test("the phone keeps an id, opens the camera, and will not calibrate from zero 
 test("camera off releases the camera", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPhone(page, "lab-cam");
-  await page.getByRole("button", { name: "Camera off" }).click();
-  await expect(page.getByRole("button", { name: "Use camera" })).toBeVisible();
+  await page.getByRole("switch", { name: "Camera" }).uncheck();
+  await expect(page.getByRole("switch", { name: "Camera" })).not.toBeChecked();
   await expect(page.getByText("Camera off.")).toBeVisible();
   await expect
     .poll(() =>
@@ -98,7 +98,7 @@ test("leaving the phone page releases the camera", async ({ page }) => {
   await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
   });
-  await expect(page.getByRole("button", { name: "Use camera" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Camera" })).not.toBeChecked();
   await expect(page.getByLabel("Phone ID")).toBeVisible();
   await expect
     .poll(() =>
@@ -242,7 +242,7 @@ test("the phone draws measured data on the camera", async ({ page, context, requ
   await seedLens(request, "data-cam", size.width, size.height);
   await seedPose(request, "data-cam", size.width, size.height);
   await phone.goto("/phone.html");
-  await phone.getByRole("button", { name: "Use camera" }).click();
+  await phone.getByRole("switch", { name: "Camera" }).click();
   await expect(phone.getByRole("button", { name: "Record" })).toBeVisible();
   await page.goto("/");
   await expect(page.getByRole("combobox", { name: "Cameras" })).toHaveValue("data-cam");
@@ -388,13 +388,13 @@ async function sendMotion(page: Page): Promise<void> {
 
 async function openPhone(page: Page, id: string): Promise<void> {
   await page.goto("/phone.html");
-  await page.getByRole("button", { name: "Use camera" }).click();
+  await page.getByRole("switch", { name: "Camera" }).click();
   await expect(page.getByText("Enter an ID before calibration.")).toBeVisible();
   await page.getByLabel("Phone ID").fill("bad id");
   await expect(page.getByText("Use letters, numbers, - and _.")).toBeVisible();
   await page.getByLabel("Phone ID").fill(id);
   await expect(page.getByText("Use letters, numbers, - and _.")).toHaveCount(0);
-  await page.getByRole("button", { name: "Use camera" }).click();
+  await page.getByRole("switch", { name: "Camera" }).click();
   await expect(page.getByRole("button", { name: "Take image" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Calibration" })).toBeEnabled();

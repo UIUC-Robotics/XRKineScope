@@ -22,12 +22,19 @@ def pose(position, rotation):
 
 
 class ConfigTest(unittest.TestCase):
+    def test_forget_names_the_rod_stream(self):
+        self.assertEqual(rec.forget_message(), {"version": 1, "stream": "rod/arm", "forget": True})
+
+
     def test_repo_config_lists_the_arm_bodies(self):
         spec = rec.load_config(Path(__file__).with_name("config.ini"))
-        self.assertEqual([body.name for body in spec.bodies], ["arm_base", "arm_L1", "arm_L2", "arm_L3", "arm_L4"])
+        self.assertEqual(
+            [body.name for body in spec.bodies],
+            ["arm_base", "arm_L1", "arm_L2", "arm_L3", "arm_L4", "arm_tip"],
+        )
         np.testing.assert_allclose(
             [body.arclength_m for body in spec.bodies],
-            [0.0, 0.06121, 0.12810, 0.18235, 0.26203],
+            [0.0, 0.06121, 0.12810, 0.18235, 0.26203, 0.27],
         )
         self.assertAlmostEqual(spec.length_m, 0.27)
         self.assertTrue(all(body.include for body in spec.bodies))
@@ -40,7 +47,7 @@ class ConfigTest(unittest.TestCase):
         rec.on_key(app, ord("J"))
         self.assertEqual(
             [body.name for body in rec.ordered(spec.bodies)],
-            ["arm_base", "arm_L1", "arm_L3", "arm_L2", "arm_L4"],
+            ["arm_base", "arm_L1", "arm_L3", "arm_L2", "arm_L4", "arm_tip"],
         )
         rec.on_key(app, ord(" "))
         self.assertFalse(next(body.include for body in spec.bodies if body.name == "arm_L2"))
@@ -52,11 +59,11 @@ class ConfigTest(unittest.TestCase):
         ordered = rec.ordered(spec.bodies)
         self.assertEqual(
             [body.name for body in ordered],
-            ["arm_base", "arm_L1", "arm_L3", "arm_L2", "arm_L4"],
+            ["arm_base", "arm_L1", "arm_L3", "arm_L2", "arm_L4", "arm_tip"],
         )
         np.testing.assert_allclose(
             [body.arclength_m for body in ordered],
-            [0.0, 0.06121, 0.12810, 0.18235, 0.26203],
+            [0.0, 0.06121, 0.12810, 0.18235, 0.26203, 0.27],
         )
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.ini"

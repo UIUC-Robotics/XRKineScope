@@ -62,14 +62,14 @@ body,
   display: grid;
   justify-items: start;
   gap: 8px;
-  padding: calc(12px + env(safe-area-inset-top)) 16px 28px;
+  padding: calc(12px + env(safe-area-inset-top)) 96px 28px 16px;
   background: linear-gradient(rgba(0, 0, 0, 0.78), transparent);
 }
 
 .identity {
   display: grid;
   gap: 12px;
-  width: min(20rem, 100%);
+  width: min(12rem, 100%);
 }
 
 .camera {
@@ -133,6 +133,28 @@ body,
   align-items: end;
   padding: 20px 16px calc(16px + env(safe-area-inset-bottom));
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.82) 36%);
+}
+
+.camera-toggle {
+  position: absolute;
+  z-index: 4;
+  top: calc(12px + env(safe-area-inset-top));
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #f4f4f6;
+  filter: drop-shadow(0 1px 2px #000);
+}
+
+.camera-toggle svg {
+  display: block;
+  flex: none;
+}
+
+.bar.phone:not(:has(button, p)) {
+  display: none;
 }
 
 .bar.phone > button {
@@ -358,7 +380,7 @@ button:disabled {
   font-size: 16px;
 }
 
-.layers input[type="checkbox"] {
+:is(.layers, .camera-toggle) input[type="checkbox"] {
   box-sizing: border-box;
   flex: none;
   width: 36px;
@@ -373,7 +395,7 @@ button:disabled {
   cursor: pointer;
 }
 
-.layers input[type="checkbox"]::after {
+:is(.layers, .camera-toggle) input[type="checkbox"]::after {
   content: "";
   display: block;
   width: 16px;
@@ -384,23 +406,28 @@ button:disabled {
   transition: margin-left 140ms ease;
 }
 
-.layers input[type="checkbox"]:checked {
+:is(.layers, .camera-toggle) input[type="checkbox"]:checked {
   border-color: #eceae4;
   background: #eceae4;
 }
 
-.layers input[type="checkbox"]:checked::after {
+:is(.layers, .camera-toggle) input[type="checkbox"]:checked::after {
   margin-left: 16px;
   background: #15161a;
 }
 
-.layers input[type="checkbox"]:hover {
+:is(.layers, .camera-toggle) input[type="checkbox"]:hover {
   border-color: #c5c6cc;
 }
 
-.layers input[type="checkbox"]:focus-visible {
+:is(.layers, .camera-toggle) input[type="checkbox"]:focus-visible {
   outline: 2px solid #eceae4;
   outline-offset: 2px;
+}
+
+:is(.layers, .camera-toggle) input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .layers label.tune {

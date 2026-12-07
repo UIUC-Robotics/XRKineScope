@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
 import { phoneReconnectMs } from "./link";
-import { AXIS_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
+import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
 import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
 import { formatMotion, motionSample } from "./motion";
 import { debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
@@ -72,6 +72,7 @@ function PhoneApp() {
   const [figureOpacity, setFigureOpacity] = useState(1);
   const [streamOn, setStreamOn] = useState(true);
   const [axisM, setAxisM] = useState(AXIS_M);
+  const [finM, setFinM] = useState(FIN_M);
   const [markerPx, setMarkerPx] = useState(MARKER_PX);
   const lookRef = useRef<PictureLook>({
     contrast: 1,
@@ -83,6 +84,7 @@ function PhoneApp() {
     axes: true,
     markers: true,
     axisM: AXIS_M,
+    finM: FIN_M,
     markerPx: MARKER_PX,
   });
   const markersRef = useRef<readonly Marker[]>([]);
@@ -446,12 +448,12 @@ function PhoneApp() {
         canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
         return;
       }
-      paintDebug(canvas, figureOpacity, axisM, markerPx);
+      paintDebug(canvas, figureOpacity, axisM, finM, markerPx);
     };
     paint();
     video.addEventListener("resize", paint);
     return () => video.removeEventListener("resize", paint);
-  }, [glance, figureOpacity, streamOn, axisM, markerPx]);
+  }, [glance, figureOpacity, streamOn, axisM, finM, markerPx]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -789,6 +791,7 @@ function PhoneApp() {
     setFigureOpacity(look.opacity);
     setStreamOn(look.stream);
     setAxisM(look.axisM);
+    setFinM(look.finM);
     setMarkerPx(look.markerPx);
   }
 
@@ -811,6 +814,7 @@ function PhoneApp() {
       axes: look.axes,
       markers: look.markers,
       axisM: look.axisM,
+      finM: look.finM,
       markerPx: look.markerPx,
     };
   }
@@ -937,6 +941,20 @@ function PhoneApp() {
         ) : null}
         {motion ? <pre className="motion">{motion}</pre> : null}
       </form>
+      <label className="camera-toggle">
+        <CameraGlyph />
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="Camera"
+          checked={playing}
+          disabled={review !== null}
+          onChange={(event) => {
+            if (event.target.checked) void openCamera();
+            else closeCamera();
+          }}
+        />
+      </label>
       <video ref={videoRef} className="fill" playsInline muted autoPlay />
       {playing ? <canvas ref={dataRef} className="figures" role="img" aria-label="Measured data" /> : null}
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
@@ -954,14 +972,7 @@ function PhoneApp() {
             </button>
           </>
         ) : session.kind === "solving" ? (
-          <>
-            <p className="status">Solving.</p>
-            {playing ? (
-              <button type="button" onClick={closeCamera}>
-                Camera off
-              </button>
-            ) : null}
-          </>
+          <p className="status">Solving.</p>
         ) : session.kind === "capturing" ? (
           <>
             <button type="button" disabled={finding} onClick={() => void collect()}>
@@ -976,9 +987,6 @@ function PhoneApp() {
             <button type="button" disabled={finding} onClick={complete}>
               Complete
             </button>
-            <button type="button" onClick={closeCamera}>
-              Camera off
-            </button>
           </>
         ) : playing ? (
           <>
@@ -991,15 +999,8 @@ function PhoneApp() {
             <button type="button" disabled={!loadSettled} onClick={begin}>
               Calibration
             </button>
-            <button type="button" onClick={closeCamera}>
-              Camera off
-            </button>
           </>
-        ) : (
-          <button type="button" onClick={() => void openCamera()}>
-            Use camera
-          </button>
-        )}
+        ) : null}
         {session.kind === "capturing" ? <p className="count">Kept views {session.views.length}</p> : null}
         {"notice" in session && session.notice ? <p className="status">{session.notice}</p> : null}
         {error ? <p className="status">{error}</p> : null}
@@ -1038,6 +1039,21 @@ function motionPermission(): (() => Promise<string>) | null {
     if (!(result instanceof Promise)) return Promise.resolve("denied");
     return result.then((value: unknown) => (typeof value === "string" ? value : "denied"));
   };
+}
+
+function CameraGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M8.2 7.2 9.4 5.6h5.2l1.2 1.6H19a1.6 1.6 0 0 1 1.6 1.6v9.2A1.6 1.6 0 0 1 19 19.6H5A1.6 1.6 0 0 1 3.4 18V8.8A1.6 1.6 0 0 1 5 7.2h3.2Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="13.2" r="3.1" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
 }
 
 function socketUrl(): string {
@@ -1234,7 +1250,7 @@ function paintMeasured(
     extrinsic,
     markers,
     samples,
-    { debug: false, stream: look.stream, origin: look.origin, bodies: look.bodies, axes: look.axes, markers: look.markers, axisM: look.axisM },
+    { debug: false, stream: look.stream, origin: look.origin, bodies: look.bodies, axes: look.axes, markers: look.markers, axisM: look.axisM, finM: look.finM },
     projectDistorted,
   );
   paintOverlay(ctx, width, height, overlay, look.opacity, look.markerPx);
@@ -1242,14 +1258,14 @@ function paintMeasured(
 
 const DEBUG_AXIS = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 
-function paintDebug(canvas: HTMLCanvasElement, opacity: number, axisM: number, markerPx: number, px = overlayPixelScale(canvas, canvas.width, canvas.height)) {
+function paintDebug(canvas: HTMLCanvasElement, opacity: number, axisM: number, finM: number, markerPx: number, px = overlayPixelScale(canvas, canvas.width, canvas.height)) {
   const ctx = canvas.getContext("2d");
   if (!ctx || canvas.width === 0 || canvas.height === 0) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  drawDebug(ctx, opacity, px, axisM, markerPx);
+  drawDebug(ctx, opacity, px, axisM, finM, markerPx);
 }
 
-function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, axisM: number, markerPx: number) {
+function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, axisM: number, finM: number, markerPx: number) {
   const canvas = ctx.canvas;
   const focal = Math.max(canvas.width, canvas.height);
   const sent = projectSent(
@@ -1259,6 +1275,7 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, a
     { bodies: true, external: true },
     undefined,
     axisM,
+    finM,
   );
   ctx.save();
   ctx.globalAlpha = opacity;
@@ -1276,14 +1293,12 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, a
     ctx.lineWidth = px;
     tracePixels(ctx, fin.ribbon, true);
     ctx.stroke();
-    ctx.strokeStyle = DEBUG_AXIS[fin.name];
-    ctx.lineWidth = 2 * px;
+  }
+  ctx.fillStyle = "#000000";
+  for (const pixel of sent.stations) {
     ctx.beginPath();
-    for (const rib of fin.ribs) {
-      ctx.moveTo(rib.origin.u, rib.origin.v);
-      ctx.lineTo(rib.tip.u, rib.tip.v);
-    }
-    ctx.stroke();
+    ctx.arc(pixel.u, pixel.v, markerPx * px, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.fillStyle = "#eceae4";
   for (const pixel of sent.dots) {
@@ -1300,11 +1315,8 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, a
 function fillRibbon(ctx: CanvasRenderingContext2D, points: SentDraw["dots"], color: string) {
   if (points.length < 3) return;
   tracePixels(ctx, points, true);
-  ctx.save();
-  ctx.globalAlpha *= 0.3;
   ctx.fillStyle = color;
   ctx.fill();
-  ctx.restore();
 }
 
 function tracePixels(ctx: CanvasRenderingContext2D, points: readonly { u: number; v: number }[], close: boolean) {

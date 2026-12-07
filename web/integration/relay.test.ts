@@ -150,7 +150,24 @@ it("keeps the latest ingest sample and ignores a bad frame", async () => {
   const both = await readUntil(inbox, (text) => jsonStreamPosition(text, "points/tips") !== null);
   expect(jsonStreamPosition(both, "vrpn/Wand")).toEqual([0.1, 0.2, 0.3]);
   expect(JSON.parse(both).samples).toHaveLength(2);
+
+  desktop.send(JSON.stringify({ version: 1, stream: "vrpn/Wand", forget: true }));
+  const forgotten = await readUntil(inbox, (text) => jsonKind(text) === "scene" && jsonStreamPosition(text, "vrpn/Wand") === null);
+  expect(jsonStreamPosition(forgotten, "points/tips")).toEqual([0, 0, 1]);
   desktop.close();
+});
+
+it("drops the samples a sender published when that sender disconnects", async () => {
+  const watcher = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  const inbox = textInbox(watcher);
+  watcher.send(JSON.stringify({ role: "desktop" }));
+  await readUntil(inbox, (text) => jsonKind(text) === "scene");
+  const sender = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  sender.send(JSON.stringify(wand));
+  await readUntil(inbox, (text) => jsonStreamPosition(text, "vrpn/Wand")?.[0] === 0.4);
+  sender.close();
+  await readUntil(inbox, (text) => jsonKind(text) === "scene" && jsonStreamPosition(text, "vrpn/Wand") === null);
+  watcher.close();
 });
 
 it("forwards a marker cloud to the desktop", async () => {

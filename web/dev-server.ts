@@ -24,7 +24,7 @@ import {
   type StoredCamera,
 } from "./src/cameras";
 import { markersFromNatNet } from "./src/natnet";
-import { rememberSample, sceneMessage, type SceneSample } from "./src/scene";
+import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { VrpnSession } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
@@ -839,6 +839,8 @@ function natnetLine(line: string): { host: string | null; packet: string } {
 }
 
 const vrpnScript = fileURLToPath(new URL("./vrpn-listen.py", import.meta.url));
+// A body that has not reported for this long has left the stream, so the last pose does not stay up.
+const VRPN_STALE_MS = 500;
 
 function listenVrpn(relay: Relay, host: string): ChildProcess {
   const port = process.env.XRK_VRPN_PORT?.trim() || "3883";
@@ -880,8 +882,25 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
     const text = chunk.trim();
     if (text) console.log(`xrkinescope vrpn ${text}`);
   });
+  const stale = setInterval(() => {
+    const now = Date.now();
+    const gone: string[] = [];
+    for (const [stream, at] of seen) {
+      if (now - at < VRPN_STALE_MS) continue;
+      gone.push(stream);
+      seen.delete(stream);
+    }
+    if (gone.length > 0) dropStreams(relay, gone);
+  }, 200);
+  const stop = () => {
+    clearInterval(stale);
+    dropStreams(relay, [...seen.keys()]);
+    seen.clear();
+  };
+  child.on("exit", stop);
   child.on("error", (error) => {
     console.log(`xrkinescope vrpn unavailable: ${error.message}`);
+    stop();
   });
   console.log(`xrkinescope vrpn ${host}:${port}`);
   return child;
@@ -889,6 +908,18 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
 
 function publishScene(relay: Relay, value: unknown) {
   if (!rememberSample(relay.samples, value)) return;
+  broadcastScene(relay);
+}
+
+function dropStreams(relay: Relay, streams: readonly string[]) {
+  let dropped = false;
+  for (const stream of streams) {
+    if (relay.samples.delete(stream)) dropped = true;
+  }
+  if (dropped) broadcastScene(relay);
+}
+
+function broadcastScene(relay: Relay) {
   noteScene(relay);
   const message = sceneMessage(relay.samples);
   for (const desktop of relay.ingestDesktops) {
@@ -1017,6 +1048,7 @@ function attachIngest(server: EventEmitter, relay: Relay) {
 }
 
 function acceptIngest(relay: Relay, socket: WebSocket) {
+  const published = new Set<string>();
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const text = toBuffer(data).toString("utf8");
@@ -1025,17 +1057,21 @@ function acceptIngest(relay: Relay, socket: WebSocket) {
       if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
       return;
     }
-    if (!rememberSample(relay.samples, parseJsonText(text))) return;
-    noteScene(relay);
-    const message = sceneMessage(relay.samples);
-    for (const desktop of relay.ingestDesktops) {
-      if (desktop.readyState !== WebSocket.OPEN) continue;
-      desktop.send(message);
+    const value = parseJsonText(text);
+    const forgotten = forgetStream(value);
+    if (forgotten) {
+      published.delete(forgotten);
+      dropStreams(relay, [forgotten]);
+      return;
     }
-    sendPhones(relay, message);
+    if (!rememberSample(relay.samples, value)) return;
+    if (isRecord(value) && typeof value.stream === "string") published.add(value.stream);
+    broadcastScene(relay);
   });
   const drop = () => {
     relay.ingestDesktops.delete(socket);
+    dropStreams(relay, [...published]);
+    published.clear();
   };
   socket.on("close", drop);
   socket.on("error", drop);

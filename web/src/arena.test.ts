@@ -128,18 +128,12 @@ it("draws a pose field centerline through both stations", () => {
       segment.positions[5] === 0.6,
   );
   expect(line?.positions).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
-  expect(drawn.find((segment) => segment.kind === "lines" && segment.positions[3] === 0.1 + (0.05 * 0.08) / 0.3)?.positions[0]).toBe(0.1);
+  const dots = drawn.find((segment) => segment.kind === "points" && sameColor(segment.color, [0, 0, 0, 1]));
+  expect(dots?.positions).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
   const longer = arenaSegments([], [rod], { origin: false, bodies: false, axes: false, markers: false, sent: true }, 0.6);
-  const arm = longer.find(
-    (segment) =>
-      segment.kind === "lines" &&
-      segment.positions[0] === 0.1 &&
-      segment.positions[1] === 0.2 &&
-      segment.positions[2] === 0.3 &&
-      segment.positions[4] === 0.2 &&
-      segment.positions[5] === 0.3,
-  );
-  expect(arm?.positions[3]).toBeCloseTo(0.26);
+  expect(longer.find((segment) => segment.kind === "points" && sameColor(segment.color, [0, 0, 0, 1]))?.positions).toEqual([
+    0.1, 0.2, 0.3, 0.4, 0.5, 0.6,
+  ]);
 });
 
 it("draws the origin axis from zero and hides it when the layer is off", () => {

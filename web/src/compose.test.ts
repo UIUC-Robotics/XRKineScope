@@ -43,6 +43,7 @@ function look(contrast: number) {
     axes: false,
     markers: false,
     axisM: 0.3,
+    finM: 0.08,
     markerPx: 4,
   };
 }
