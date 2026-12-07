@@ -96,7 +96,9 @@ export function projectOverlay(
     }
   }
   let sent = projectSent(lens, pose, samples, { bodies: look.axes, external: look.stream }, place, look.axisM, look.finM);
-  let axes = look.origin ? originAxes(lens, pose, place) : null;
+  const body = extrinsic?.body ?? null;
+  const inVolume = body !== null && poseForBody(samples, body) !== null;
+  let axes = look.origin && inVolume ? originAxes(lens, pose, place) : null;
   let grid: readonly (readonly Pixel[])[] = [];
   let caption: string | null = null;
   let tags: OverlayTag[] = [];
@@ -114,7 +116,7 @@ export function projectOverlay(
     caption = DEBUG_CAPTION;
     tags = projectDebugTags(lens, pose, place);
   }
-  if (fixture && fitted) {
+  if (fixture && fitted && inVolume) {
     const fixtures = projectSent(
       lens,
       pose,
