@@ -70,9 +70,10 @@ const VERT = `#version 300 es
 in vec3 position;
 uniform mat4 projection;
 uniform mat4 view;
+uniform float pointSize;
 void main() {
   gl_Position = projection * view * vec4(position, 1.0);
-  gl_PointSize = 8.0;
+  gl_PointSize = pointSize;
 }
 `;
 
@@ -90,6 +91,7 @@ type Program = {
   readonly projection: WebGLUniformLocation;
   readonly view: WebGLUniformLocation;
   readonly color: WebGLUniformLocation;
+  readonly pointSize: WebGLUniformLocation;
 };
 
 export function startArenaSession(
@@ -97,15 +99,16 @@ export function startArenaSession(
   canvas: HTMLCanvasElement,
   segments: () => readonly ArenaSegment[],
   body: () => XrPose | null,
-  onFail?: () => void,
+  onFail: () => void,
+  pointSize: () => number,
 ): void {
   let ended = false;
   session.addEventListener("end", () => {
     ended = true;
   });
-  void boot(session, canvas, segments, body, () => ended, () => {
+  void boot(session, canvas, segments, body, pointSize, () => ended, () => {
     if (ended) return;
-    onFail?.();
+    onFail();
     void session.end();
   });
 }
@@ -115,6 +118,7 @@ async function boot(
   canvas: HTMLCanvasElement,
   segments: () => readonly ArenaSegment[],
   body: () => XrPose | null,
+  pointSize: () => number,
   ended: () => boolean,
   fail: () => void,
 ): Promise<void> {
@@ -142,7 +146,7 @@ async function boot(
   const onFrame = (_time: number, frame: XRFrame) => {
     if (ended()) return;
     session.requestAnimationFrame(onFrame);
-    paint(gl, session, frame, space, program, buffer, segments(), body());
+    paint(gl, session, frame, space, program, buffer, segments(), body(), pointSize());
   };
   session.requestAnimationFrame(onFrame);
 }
@@ -168,6 +172,7 @@ function paint(
   buffer: WebGLBuffer,
   segments: readonly ArenaSegment[],
   body: XrPose | null,
+  pointSize: number,
 ): void {
   const layer = session.renderState.baseLayer;
   if (!layer) return;
@@ -184,6 +189,7 @@ function paint(
     if (!viewport) continue;
     gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
     gl.useProgram(program.program);
+    gl.uniform1f(program.pointSize, pointSize);
     gl.uniformMatrix4fv(program.projection, false, view.projectionMatrix);
     gl.uniformMatrix4fv(program.view, false, view.transform.inverse.matrix);
     for (const segment of segments) {
@@ -236,11 +242,12 @@ function linkProgram(gl: WebGL2RenderingContext): Program | null {
   const projection = gl.getUniformLocation(program, "projection");
   const view = gl.getUniformLocation(program, "view");
   const color = gl.getUniformLocation(program, "color");
-  if (!projection || !view || !color) {
+  const pointSize = gl.getUniformLocation(program, "pointSize");
+  if (!projection || !view || !color || !pointSize) {
     gl.deleteProgram(program);
     return null;
   }
-  return { program, projection, view, color };
+  return { program, projection, view, color, pointSize };
 }
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {

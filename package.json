@@ -2,6 +2,7 @@
   "private": true,
   "workspaces": ["web"],
   "scripts": {
+    "typecheck": "tsc -p web",
     "dev": "npm run dev --workspace=web",
     "test": "npm run test --workspace=web",
     "test:integration": "npm run test:integration --workspace=web",
