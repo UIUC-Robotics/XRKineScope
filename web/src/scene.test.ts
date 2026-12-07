@@ -133,7 +133,17 @@ it("hides rigid bodies and sent data on their own switches, and draws a rod cent
 });
 
 it("puts debug points, two turned bodies, and a rod in front of the camera", () => {
-  const drawn = projectSent(lens, identity, debugFigures(), layers, undefined, 0.03);
+  const figures = debugFigures();
+  const bodyA = figures.find((sample) => sample.stream === "vrpn/DebugA");
+  const bodyB = figures.find((sample) => sample.stream === "vrpn/DebugB");
+  const rod = figures.find((sample) => sample.kind === "posture");
+  expect(bodyA?.kind).toBe("pose");
+  expect(bodyB?.kind).toBe("pose");
+  expect(rod?.kind).toBe("posture");
+  if (bodyA?.kind !== "pose" || bodyB?.kind !== "pose" || rod?.kind !== "posture") return;
+  expect(rod.positions[0]).toEqual(bodyA.position);
+  expect(rod.positions[rod.positions.length - 1]).toEqual(bodyB.position);
+  const drawn = projectSent(lens, identity, figures, layers, undefined, 0.05, 0.05);
   expect(drawn.dots).toHaveLength(4);
   expect(drawn.lines).toHaveLength(1);
   expect(drawn.fins.map((fin) => fin.name)).toEqual(["x", "y", "z"]);
@@ -151,11 +161,11 @@ it("puts debug points, two turned bodies, and a rod in front of the camera", () 
     { name: "DebugA", right: true, tilted: true },
     { name: "DebugB", right: true, tilted: true },
   ]);
-  const bodies = projectSent(lens, identity, debugFigures(), { bodies: true, external: false }, undefined, 0.03);
+  const bodies = projectSent(lens, identity, figures, { bodies: true, external: false }, undefined, 0.05);
   expect(bodies.triads).toHaveLength(2);
   expect(bodies.dots).toEqual([]);
   expect(bodies.fins).toEqual([]);
-  const stream = projectSent(lens, identity, debugFigures(), { bodies: false, external: true });
+  const stream = projectSent(lens, identity, figures, { bodies: false, external: true });
   expect(stream.triads).toEqual([]);
   expect(stream.dots).toHaveLength(4);
   expect(stream.fins).toHaveLength(3);

@@ -1,4 +1,4 @@
-import { toCanvas } from "qrcode";
+import { create as createQr } from "qrcode";
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { unpackFrame, type CameraSummary } from "./cameras";
@@ -884,7 +884,12 @@ function DesktopApp() {
           <button type="button" onClick={() => sendCommand("photo")}>
             Take image
           </button>
-          <button type="button" onClick={() => sendCommand("record")}>
+          <button
+            type="button"
+            className={recording ? "capture stop" : "capture record"}
+            onClick={() => sendCommand("record")}
+          >
+            <span className="capture-mark" aria-hidden="true" />
             {recording ? "Stop" : "Record"}
           </button>
           {status ? <p className="status">{status}</p> : null}
@@ -913,7 +918,9 @@ function DesktopApp() {
           <PanelGlyph open />
           Hide panel
         </button>
-        <a href="/vr.html">VR arena</a>
+        <button type="button" disabled>
+          VR arena
+        </button>
         <p className="count">Cameras</p>
         {links.length === 0 ? (
           <p className="status">No camera connected.</p>
@@ -1330,15 +1337,47 @@ function PhoneUrl({ url, place }: { url: string; place: string | null }) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    void toCanvas(canvas, url, { scale: 5 }).catch(() => undefined);
+    paintDotQr(canvas, url);
   }, [url]);
   return (
     <div className="phone-url">
       {place ? <p className="place">{place}</p> : null}
-      <p>{url}</p>
+      <p className="device-label">For Camera Device</p>
       <canvas ref={canvasRef} role="img" aria-label={`QR code for ${url}`} />
+      <p>{url}</p>
     </div>
   );
+}
+
+function paintDotQr(canvas: HTMLCanvasElement, url: string) {
+  try {
+    const qr = createQr(url, { errorCorrectionLevel: "M" });
+    const modules = qr.modules;
+    const cells = modules.size;
+    const scale = 5;
+    const margin = 2;
+    const edge = (cells + margin * 2) * scale;
+    canvas.width = edge;
+    canvas.height = edge;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#09090D";
+    ctx.fillRect(0, 0, edge, edge);
+    ctx.fillStyle = "#EDE9F5";
+    const radius = scale * 0.42;
+    for (let row = 0; row < cells; row++) {
+      for (let col = 0; col < cells; col++) {
+        if (!modules.get(row, col)) continue;
+        const x = (col + margin) * scale + scale / 2;
+        const y = (row + margin) * scale + scale / 2;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } catch {
+    // Leave the previous canvas if encoding fails.
+  }
 }
 
 function placeLabel(index: number, count: number): string | null {

@@ -1,6 +1,6 @@
 import { projectDistorted, rigidBodyName, type Extrinsic, type Marker, type Pixel, type Vec3 } from "./anchors";
 import type { PictureLook } from "./control";
-import { glyphInk, projectOverlay, type OverlayDraw } from "./picture";
+import { glyphInk, projectOverlay, type OverlayDraw, type OverlayTag } from "./picture";
 import type { SceneSample } from "./scene";
 import type { CalibrationCache } from "./session";
 import { applyContrast } from "./tone";
@@ -264,13 +264,39 @@ function paintOverlayRgb(
     for (const arrow of axes.arrows) strokeArrow(rgb, width, height, axes.origin, arrow.tip, AXIS[arrow.name], opacity, ink.line);
   }
   if (overlay.caption) paintCaptionRgb(rgb, width, height, overlay.caption, opacity, ink.px);
+  paintTagsRgb(rgb, width, height, overlay.tags, opacity, ink.px, ink.line);
 }
 
-function paintCaptionRgb(rgb: Uint8Array, width: number, height: number, caption: string, opacity: number, px: number): void {
+function paintTagsRgb(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  tags: readonly OverlayTag[],
+  opacity: number,
+  px: number,
+  line: number,
+): void {
+  for (const tag of tags) {
+    strokeArrow(rgb, width, height, tag.tip, tag.at, CREAM, opacity, line * 0.7);
+    paintCaptionRgb(rgb, width, height, tag.text, opacity, px, tag.at.u + 4 * px, tag.at.v);
+  }
+}
+
+function paintCaptionRgb(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  caption: string,
+  opacity: number,
+  px: number,
+  originU?: number,
+  originV?: number,
+): void {
   if (typeof OffscreenCanvas === "undefined") return;
   const size = Math.max(12, Math.round(14 * px));
-  const pad = Math.max(4, Math.round(8 * px));
-  const canvas = new OffscreenCanvas(Math.min(width, Math.ceil(caption.length * size)), Math.min(height, Math.ceil(size * 2)));
+  const padU = originU ?? Math.max(4, Math.round(8 * px));
+  const padV = originV ?? Math.max(4, Math.round(8 * px));
+  const canvas = new OffscreenCanvas(Math.min(width, Math.ceil(caption.length * size * 0.7 + 8)), Math.min(height, Math.ceil(size * 2)));
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -286,8 +312,8 @@ function paintCaptionRgb(rgb: Uint8Array, width: number, height: number, caption
       const src = (y * image.width + x) * 4;
       const alpha = ((image.data[src + 3] ?? 0) / 255) * opacity;
       if (!(alpha > 0)) continue;
-      const dx = pad + x;
-      const dy = pad + y;
+      const dx = Math.round(padU + x);
+      const dy = Math.round(padV + y - size);
       if (dx < 0 || dy < 0 || dx >= width || dy >= height) continue;
       blend(rgb, (dy * width + dx) * 3, [image.data[src] ?? 0, image.data[src + 1] ?? 0, image.data[src + 2] ?? 0], alpha);
     }

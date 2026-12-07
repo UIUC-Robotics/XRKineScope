@@ -6,8 +6,8 @@ import { phoneReconnectMs } from "./link";
 import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
 import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
 import { formatMotion, motionSample } from "./motion";
-import { DEBUG_POSE_AXIS_M, debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
-import { overlayPixelScale, paintOverlay, projectOverlay, type OverlayDraw } from "./picture";
+import { DEBUG_CAPTION, DEBUG_POSE_AXIS_M, debugFigures, parseSceneMessage, projectSent, type SceneSample, type SentDraw } from "./scene";
+import { overlayPixelScale, paintOverlay, projectDebugTags, projectOverlay, type OverlayDraw } from "./picture";
 import { applyContrast } from "./tone";
 import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
@@ -1006,7 +1006,12 @@ function PhoneApp() {
             <button type="button" onClick={() => void takeImage()}>
               Take image
             </button>
-            <button type="button" onClick={toggleRecord}>
+            <button
+              type="button"
+              className={recording ? "capture stop" : "capture record"}
+              onClick={toggleRecord}
+            >
+              <span className="capture-mark" aria-hidden="true" />
               {recording ? "Stop" : "Record"}
             </button>
             <button type="button" disabled={!loadSettled} onClick={begin}>
@@ -1288,25 +1293,21 @@ function paintDebug(canvas: HTMLCanvasElement, opacity: number, axisM: number, f
   drawDebug(ctx, opacity, px, axisM, finM, markerPx);
 }
 
-function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, _axisM: number, finM: number, markerPx: number) {
+function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, _axisM: number, _finM: number, markerPx: number) {
   const canvas = ctx.canvas;
   const focal = Math.max(canvas.width, canvas.height);
-  const sent = projectSent(
-    { fx: focal, fy: focal, cx: canvas.width / 2, cy: canvas.height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 },
-    { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] },
-    debugFigures(),
-    { bodies: true, external: true },
-    undefined,
-    DEBUG_POSE_AXIS_M,
-    finM,
-  );
+  const lens = { fx: focal, fy: focal, cx: canvas.width / 2, cy: canvas.height / 2, k1: 0, k2: 0, p1: 0, p2: 0, k3: 0 };
+  const pose = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] as const };
+  const sent = projectSent(lens, pose, debugFigures(), { bodies: true, external: true }, undefined, DEBUG_POSE_AXIS_M, DEBUG_POSE_AXIS_M);
+  const tags = projectDebugTags(lens, pose);
+  const line = 2.5 * px;
   ctx.save();
   ctx.globalAlpha = opacity;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   for (const fin of sent.fins) fillRibbon(ctx, fin.ribbon, DEBUG_AXIS[fin.name]);
   ctx.strokeStyle = "#e6e6e6";
-  ctx.lineWidth = 2.5 * px;
+  ctx.lineWidth = line;
   for (const points of sent.lines) {
     tracePixels(ctx, points, false);
     ctx.stroke();
@@ -1330,14 +1331,22 @@ function drawDebug(ctx: CanvasRenderingContext2D, opacity: number, px: number, _
     ctx.fill();
   }
   for (const triad of sent.triads) {
-    for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, 2.5 * px);
+    for (const arrow of triad.arrows) strokeDebugArrow(ctx, DEBUG_AXIS[arrow.name], triad.origin, arrow.tip, line);
   }
   ctx.font = `${14 * px}px sans-serif`;
   ctx.lineWidth = Math.max(1, px);
   ctx.strokeStyle = "#1a1c20";
   ctx.fillStyle = "#eceae4";
-  ctx.strokeText("Fixture", 12 * px, 22 * px);
-  ctx.fillText("Fixture", 12 * px, 22 * px);
+  ctx.strokeText(DEBUG_CAPTION, 12 * px, 22 * px);
+  ctx.fillText(DEBUG_CAPTION, 12 * px, 22 * px);
+  ctx.font = `${12 * px}px sans-serif`;
+  for (const tag of tags) {
+    strokeDebugArrow(ctx, "#eceae4", tag.tip, tag.at, line * 0.7);
+    ctx.strokeStyle = "#1a1c20";
+    ctx.fillStyle = "#eceae4";
+    ctx.strokeText(tag.text, tag.at.u + 4 * px, tag.at.v);
+    ctx.fillText(tag.text, tag.at.u + 4 * px, tag.at.v);
+  }
   ctx.restore();
 }
 

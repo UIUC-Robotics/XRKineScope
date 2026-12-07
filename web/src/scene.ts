@@ -369,18 +369,50 @@ function quat(value: unknown): Quat | null {
   return [x / norm, y / norm, z / norm, w / norm];
 }
 
-// Camera-frame debug glance. Pose triads stay short so they read as orientation, not world scale.
-export const DEBUG_POSE_AXIS_M = 0.03;
+// Camera-frame debug glance. Axis and fin length match so the triad and posture read at one scale.
+export const DEBUG_POSE_AXIS_M = 0.05;
+export const DEBUG_CAPTION = "Fixture, static to screen";
+
+const DEBUG_BODY1: Vec3 = [-0.14, 0.02, 0.65];
+const DEBUG_BODY2: Vec3 = [0.16, -0.04, 0.8];
+const DEBUG_BODY1_Q = axisAngle(0.55, 0.75, 0.35, 32);
+const DEBUG_BODY2_Q = axisAngle(-0.25, 0.45, 0.85, 48);
+const DEBUG_POINTS: readonly Vec3[] = [
+  [-0.12, -0.08, 0.7],
+  [0.12, -0.08, 0.7],
+  [0, 0.1, 0.75],
+  [-0.04, 0.02, 0.9],
+];
+
+export type DebugCallout = {
+  readonly text: string;
+  readonly tip: Vec3;
+  readonly label: Vec3;
+};
 
 export function debugFigures(): readonly SceneSample[] {
   const stations = 9;
   const positions: Vec3[] = [];
   const rotations: Quat[] = [];
   for (let index = 0; index < stations; index += 1) {
+    if (index === 0) {
+      positions.push(DEBUG_BODY1);
+      rotations.push(DEBUG_BODY1_Q);
+      continue;
+    }
+    if (index === stations - 1) {
+      positions.push(DEBUG_BODY2);
+      rotations.push(DEBUG_BODY2_Q);
+      continue;
+    }
     const along = index / (stations - 1);
-    const roll = (along * Math.PI) / 4;
-    positions.push([-0.18 + 0.36 * along, 0.14 + 0.03 * Math.sin(along * Math.PI), 0.72]);
-    rotations.push([Math.sin(roll), 0, 0, Math.cos(roll)]);
+    const bow = 0.04 * Math.sin(along * Math.PI);
+    positions.push([
+      DEBUG_BODY1[0] + (DEBUG_BODY2[0] - DEBUG_BODY1[0]) * along,
+      DEBUG_BODY1[1] + (DEBUG_BODY2[1] - DEBUG_BODY1[1]) * along + bow,
+      DEBUG_BODY1[2] + (DEBUG_BODY2[2] - DEBUG_BODY1[2]) * along,
+    ]);
+    rotations.push(slerpQuat(DEBUG_BODY1_Q, DEBUG_BODY2_Q, along));
   }
   return [
     {
@@ -388,29 +420,24 @@ export function debugFigures(): readonly SceneSample[] {
       source: "debug",
       frame: "camera",
       kind: "point_cloud",
-      positions: [
-        [-0.12, -0.08, 0.7],
-        [0.12, -0.08, 0.7],
-        [0, 0.1, 0.75],
-        [-0.04, 0.02, 0.9],
-      ],
+      positions: DEBUG_POINTS,
     },
     {
       stream: "vrpn/DebugA",
       source: "vrpn",
       frame: "camera",
       kind: "pose",
-      position: [-0.14, 0.02, 0.65],
+      position: DEBUG_BODY1,
       // Mild yaw/pitch/roll so the triad is clearly oriented, not axis-aligned.
-      rotation: axisAngle(0.55, 0.75, 0.35, 32),
+      rotation: DEBUG_BODY1_Q,
     },
     {
       stream: "vrpn/DebugB",
       source: "vrpn",
       frame: "camera",
       kind: "pose",
-      position: [0.16, -0.04, 0.8],
-      rotation: axisAngle(-0.25, 0.45, 0.85, 48),
+      position: DEBUG_BODY2,
+      rotation: DEBUG_BODY2_Q,
     },
     {
       stream: "debug/rod",
@@ -421,6 +448,49 @@ export function debugFigures(): readonly SceneSample[] {
       rotations,
     },
   ];
+}
+
+// Screen labels for the static debug glance. `tip` is the feature; `label` is where the text sits.
+export function debugCallouts(): readonly DebugCallout[] {
+  const mid: Vec3 = [
+    (DEBUG_BODY1[0] + DEBUG_BODY2[0]) / 2,
+    (DEBUG_BODY1[1] + DEBUG_BODY2[1]) / 2 + 0.06,
+    (DEBUG_BODY1[2] + DEBUG_BODY2[2]) / 2,
+  ];
+  return [
+    { text: "rigidbody 1", tip: DEBUG_BODY1, label: [DEBUG_BODY1[0] - 0.08, DEBUG_BODY1[1] - 0.06, DEBUG_BODY1[2]] },
+    { text: "rigidbody 2", tip: DEBUG_BODY2, label: [DEBUG_BODY2[0] + 0.06, DEBUG_BODY2[1] - 0.06, DEBUG_BODY2[2]] },
+    { text: "p1", tip: DEBUG_POINTS[0]!, label: [DEBUG_POINTS[0]![0] - 0.04, DEBUG_POINTS[0]![1] - 0.05, DEBUG_POINTS[0]![2]] },
+    { text: "p2", tip: DEBUG_POINTS[1]!, label: [DEBUG_POINTS[1]![0] + 0.03, DEBUG_POINTS[1]![1] - 0.05, DEBUG_POINTS[1]![2]] },
+    { text: "p3", tip: DEBUG_POINTS[2]!, label: [DEBUG_POINTS[2]![0] + 0.03, DEBUG_POINTS[2]![1] + 0.02, DEBUG_POINTS[2]![2]] },
+    { text: "p4", tip: DEBUG_POINTS[3]!, label: [DEBUG_POINTS[3]![0] - 0.05, DEBUG_POINTS[3]![1] + 0.02, DEBUG_POINTS[3]![2]] },
+    { text: "posture", tip: mid, label: [mid[0], mid[1] - 0.05, mid[2]] },
+  ];
+}
+
+function slerpQuat(left: Quat, right: Quat, t: number): Quat {
+  let dot = left[0] * right[0] + left[1] * right[1] + left[2] * right[2] + left[3] * right[3];
+  let x = right[0];
+  let y = right[1];
+  let z = right[2];
+  let w = right[3];
+  if (dot < 0) {
+    dot = -dot;
+    x = -x;
+    y = -y;
+    z = -z;
+    w = -w;
+  }
+  if (dot > 0.9995) {
+    const blended: Quat = [left[0] + (x - left[0]) * t, left[1] + (y - left[1]) * t, left[2] + (z - left[2]) * t, left[3] + (w - left[3]) * t];
+    const length = Math.hypot(blended[0], blended[1], blended[2], blended[3]);
+    return length > 0 ? [blended[0] / length, blended[1] / length, blended[2] / length, blended[3] / length] : left;
+  }
+  const theta = Math.acos(Math.min(1, dot));
+  const scale = Math.sin(theta);
+  const ahead = Math.sin((1 - t) * theta) / scale;
+  const behind = Math.sin(t * theta) / scale;
+  return [left[0] * ahead + x * behind, left[1] * ahead + y * behind, left[2] * ahead + z * behind, left[3] * ahead + w * behind];
 }
 
 function axisAngle(x: number, y: number, z: number, degrees: number): Quat {
