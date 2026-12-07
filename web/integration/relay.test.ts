@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { request, type IncomingHttpHeaders } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -29,6 +29,7 @@ const markers = {
   points: [{ id: "m1", position_m: [0.1, 0.2, 0.3] }],
 };
 
+let dataDir: string;
 let child: ChildProcess | null = null;
 let log = "";
 let httpPort = 0;
@@ -40,7 +41,7 @@ beforeAll(async () => {
   const ingest = await freePort();
   httpPort = http;
   ingestPort = ingest;
-  const dataDir = mkdtempSync(join(tmpdir(), "xrk-relay-"));
+  dataDir = mkdtempSync(join(tmpdir(), "xrk-relay-"));
   const env: NodeJS.ProcessEnv = { ...process.env, XRK_DATA_DIR: dataDir };
   // The dev server skips the relay when Vitest is the parent. This child is the server under test.
   delete env.VITEST;
@@ -159,6 +160,41 @@ it("starts and stops recording through the HTTP API", async () => {
   const stopCommand = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_stop");
   expect(JSON.parse(stopCommand)).toEqual({ command: "record_stop" });
   phone.close();
+});
+
+it("retains take history after a failed save and replays concurrent and later retries", async () => {
+  const camera = "retry-cam";
+  const takeId = "12345678-1234-4123-8123-123456789abc";
+  const file = camera + "/clip-1.webm";
+  const dir = join(dataDir, "captures", camera);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dataDir, "captures", file), "already painted");
+  const sidecar = join(dir, "clip-1.json");
+  const post = (id = takeId) => fetch(`http://127.0.0.1:${httpPort}/api/takes`, {
+    method: "POST",
+    body: JSON.stringify({ file, takeId: id, startedDate: 1, width: 4, height: 4, frames: [], painted: true }),
+  });
+  const phone = await openSocket(`ws://127.0.0.1:${httpPort}/camera`);
+  try {
+    phone.send(JSON.stringify({ role: "phone", camera }));
+    phone.send(JSON.stringify({ recording: true, date: 42, takeId }));
+    await waitForRecordingState(camera, true);
+    mkdirSync(sidecar + ".tmp");
+    expect((await post()).status).toBe(500);
+    rmdirSync(sidecar + ".tmp");
+    const replies = await Promise.all([post(), post()]);
+    for (const reply of replies) {
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual({ file, data: null, look: null });
+    }
+    const saved = readFileSync(sidecar, "utf8");
+    expect(JSON.parse(saved)).toMatchObject({ phoneDate: 42, takeId });
+    expect((await post()).status).toBe(200);
+    expect((await post("22345678-1234-4123-8123-123456789abc")).status).toBe(409);
+    expect(readFileSync(sidecar, "utf8")).toBe(saved);
+  } finally {
+    phone.close();
+  }
 });
 
 it("keeps the latest ingest sample and ignores a bad frame", async () => {

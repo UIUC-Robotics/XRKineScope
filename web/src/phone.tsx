@@ -749,7 +749,8 @@ function PhoneApp() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, glyphPx: liveGlyphPx() }),
       });
-      const body = noted.ok ? await readJson(noted) : null;
+      if (!noted.ok) throw new Error("Clip uploaded, but recording finalization failed.");
+      const body = await readJson(noted);
       const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
       const baked = isRecord(body) ? body.look : null;
       tell({

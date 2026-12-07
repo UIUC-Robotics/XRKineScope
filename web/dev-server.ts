@@ -1,13 +1,13 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createServer as createHttps } from "node:https";
 import { networkInterfaces, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createGzip } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
@@ -29,7 +29,7 @@ import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
 import { textRoute, type CaptureCommand, type PictureLook } from "./src/control";
-import { dateForMediaTime, mediaTimeAt, parseTake, type TimedMarkers } from "./src/overlay";
+import { dateForMediaTime, mediaTimeAt, parseTake, type TakeRequest, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
 import { iniValue, parseIni, type IniSections } from "./src/ini";
@@ -403,29 +403,52 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
     sendJson(res, 400, { error: "bad take" });
     return;
   }
-  const log = relay.takes.get(take.takeId) ?? null;
-  if (log) relay.takes.delete(take.takeId);
+  const key = jsonPathFor(join(capturesDir, take.file));
+  const active = finalizing.get(key);
+  if (active && (active.id !== take.takeId || active.file !== take.file)) {
+    sendJson(res, 409, { error: "clip already claimed" });
+    return;
+  }
+  const job = active?.job ?? finalizeTake(take, relay, key).finally(() => finalizing.delete(key));
+  if (!active) finalizing.set(key, { id: take.takeId, file: take.file, job });
+  const result = await job;
+  if (result === "conflict") sendJson(res, 409, { error: "clip already claimed" });
+  else sendJson(res, 200, { file: take.file, data: null, look: result });
+}
+
+type FinalizeResult = boolean | null | "conflict";
+const finalizing = new Map<string, { id: string; file: string; job: Promise<FinalizeResult> }>();
+
+async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Promise<FinalizeResult> {
+  const cameraPath = join(capturesDir, take.file);
+  const log = relay.takes.get(take.takeId);
+  let sidecar = {
+    takeId: take.takeId,
+    file: take.file,
+    startedDate: take.startedDate,
+    phoneDate: log?.phoneDate ?? take.startedDate,
+    serverDate: log?.serverDate ?? take.startedDate,
+    frameRate: take.frameRate,
+    frames: take.frames,
+    markers: log?.markers ?? [],
+    looks: log?.looks ?? [],
+    scenes: log?.scenes ?? [],
+  };
+  try {
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    if (saved?.takeId !== take.takeId || saved.file !== take.file) return "conflict";
+    if (saved.lookApplied === true || saved.lookApplied === null) return saved.lookApplied;
+    sidecar = saved;
+  } catch (error) {
+    if (!isEnoent(error)) throw error;
+    await stat(cameraPath);
+    await writeSidecar(path, sidecar);
+  }
+  relay.takes.delete(take.takeId);
   for (const link of relay.phones.values()) {
     if (link.takeId === take.takeId) link.takeId = null;
   }
-  const cameraPath = join(capturesDir, take.file);
-  const phoneDate = log?.phoneDate ?? take.startedDate;
-  const serverDate = log?.serverDate ?? take.startedDate;
-  const markers = log?.markers ?? [];
-  const looks = log?.looks ?? [];
-  const scenes = log?.scenes ?? [];
-  const sidecar = {
-    file: take.file,
-    startedDate: take.startedDate,
-    phoneDate,
-    serverDate,
-    frameRate: take.frameRate,
-    frames: take.frames,
-    markers,
-    looks,
-    scenes,
-  };
-  await writeFile(jsonPathFor(cameraPath), `${JSON.stringify(sidecar)}\n`);
+  const { markers, looks, scenes, phoneDate, serverDate } = sidecar;
   const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
   const extrinsicFile = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
   const extrinsic = extrinsicFile ? parseExtrinsic(extrinsicFile) : null;
@@ -448,7 +471,14 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
       );
     });
   }
-  sendJson(res, 200, { file: take.file, data: null, look: lookApplied });
+  if (lookApplied !== false) await writeSidecar(path, { ...sidecar, lookApplied });
+  return lookApplied;
+}
+
+async function writeSidecar(path: string, value: object): Promise<void> {
+  const temp = path + ".tmp";
+  await writeFile(temp, JSON.stringify(value) + "\n");
+  await rename(temp, path);
 }
 
 async function bakeSavedTake(
@@ -460,11 +490,12 @@ async function bakeSavedTake(
     await stat(raw);
   } catch (error) {
     if (!isEnoent(error)) throw error;
-    await copyFile(cameraPath, raw);
+    await copyFile(cameraPath, raw + ".tmp");
+    await rename(raw + ".tmp", raw);
   }
   const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
-  const temp = join(tmpdir(), `xrk-bake-${Date.now()}${ext}`);
-  const file = cameraPath.slice(cameraPath.lastIndexOf("/") + 1);
+  const file = basename(cameraPath);
+  const temp = join(dirname(cameraPath), `.${file}.baking${ext}`);
   console.log(`xrkinescope bake ${file}`);
   let shown = 0;
   const baked = await bakeFrames(raw, temp, paint, (index, total) => {
@@ -477,8 +508,7 @@ async function bakeSavedTake(
     console.log(`xrkinescope bake ${file} failed`);
     return false;
   }
-  await copyFile(temp, cameraPath);
-  await rm(temp, { force: true });
+  await rename(temp, cameraPath);
   console.log(`xrkinescope bake ${file} done`);
   return true;
 }
