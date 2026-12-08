@@ -1,4 +1,4 @@
-import { buildDevicePages, deviceApi, devicePairing, localController, sameOrigin } from "./device-access";
+import { buildDevicePages, deviceApi, devicePairing, loadDevicePairing, localController, refuseUnpaired, sameOrigin } from "./device-access";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
@@ -13,6 +13,7 @@ import { createGzip } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { Plugin } from "vite";
+import { scanPageHtml } from "./src/pair-scan";
 import { parseCloud, parseExtrinsic, serializeExtrinsic, type ExtrinsicFile } from "./src/anchors";
 import {
   bodyTaken,
@@ -24,7 +25,7 @@ import {
   serializeCameraStore,
   type StoredCamera,
 } from "./src/cameras";
-import { markersFromNatNet } from "./src/natnet";
+import { natNetFrame } from "./src/natnet";
 import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
@@ -133,7 +134,7 @@ export function xrkDev(): Plugin {
     name: "xrk-pages",
     enforce: "pre",
     async configureServer(server) {
-      const pairing = devicePairing();
+      const pairing = loadDevicePairing(devCertDirectory());
       const tls = tlsPort();
       const addresses = lanAddresses();
       const hosts = addresses.length > 0 ? addresses : ["127.0.0.1"];
@@ -184,10 +185,11 @@ export function xrkDev(): Plugin {
           console.log("xrkinescope https unavailable: openssl did not write a certificate");
           return;
         }
+        const scanHtml = scanPageHtml();
         const httpsServer = createHttps(certificate, (req, res) => {
           if (pairing.redeem(req, res)) return;
           if (!pairing.paired(req) || !sameOrigin(req, "https")) {
-            res.writeHead(403).end("Scan the pairing QR code on the controlling computer.");
+            refuseUnpaired(req, res, scanHtml);
             return;
           }
           const path = pathname(req.url);
@@ -1021,6 +1023,8 @@ function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProces
   });
   let reported = false;
   let pending = "";
+  const bodyNames = new Map<number, string>();
+  const poseSeen = new Map<string, number>();
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
     pending += chunk;
@@ -1030,13 +1034,46 @@ function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProces
       if (!line) continue;
       const parsed = natnetLine(line);
       if (parsed.host) onHost(parsed.host);
-      const points = markersFromNatNet(Buffer.from(parsed.packet, "base64"));
-      if (!points) continue;
+      const frame = natNetFrame(Buffer.from(parsed.packet, "base64"));
+      if (!frame) continue;
       if (!reported) {
         reported = true;
-        console.log(`XRKineScope natnet ${points.length} markers`);
+        console.log(`XRKineScope natnet ${frame.points.length} markers`);
       }
-      publishMarkers(relay, JSON.stringify({ kind: "markers", points }));
+      publishMarkers(relay, JSON.stringify({ kind: "markers", points: frame.points }));
+      if (frame.sets.length === frame.bodies.length) {
+        for (let index = 0; index < frame.bodies.length; index += 1) {
+          const name = frame.sets[index];
+          const body = frame.bodies[index];
+          if (name && body && !name.includes("/")) bodyNames.set(body.id, name);
+        }
+      }
+      const now = Date.now();
+      const live = new Set<string>();
+      let changed = false;
+      for (const body of frame.bodies) {
+        const name = bodyNames.get(body.id);
+        if (!name) continue;
+        live.add(name);
+        poseSeen.set(name, now);
+        changed =
+          rememberSample(relay.samples, {
+            version: 1,
+            source: "natnet",
+            stream: name,
+            kind: "pose",
+            frame: "mocap_world",
+            data: { position_m: body.position_m, quaternion_xyzw: body.rotation },
+          }) || changed;
+      }
+      for (const [stream, sample] of relay.samples) {
+        if (sample.source !== "natnet" || live.has(stream)) continue;
+        if (now - (poseSeen.get(stream) ?? 0) < VRPN_STALE_MS) continue;
+        relay.samples.delete(stream);
+        poseSeen.delete(stream);
+        changed = true;
+      }
+      if (changed) broadcastScene(relay);
     }
   });
   child.stderr?.setEncoding("utf8");

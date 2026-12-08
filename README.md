@@ -26,8 +26,8 @@ The desktop page shows that picture once a phone is connected. This shot is came
 You can do the following from the two pages.
 
 - Name each phone, then save stills and clips under `captures/<phone id>/`.
-- Solve the lens from a 9 by 6 checkerboard with 25 mm squares.
-- Pair clicked pixels with Motive markers and save that camera pose.
+- Solve the lens from a checkerboard with 9 × 6 inner corners and 25 mm squares.
+- Mark anchors in several phone views to align the camera with Motive.
 - Turn Origin, Rigid bodies, Marker positions, and Stream on or off.
 - Double-tap the phone picture to cycle Phone motion, Debug figures, and World fixtures.
 - Send points, poses, and postures as JSON on a WebSocket.
@@ -47,6 +47,16 @@ curl -X POST 'http://127.0.0.1:8731/api/recording/stop?camera=lab-cam'
 
 Each start/stop reply includes `serverDate`. Poll `/api/recording` until `recording` and `takeId` match the phone note. Pass `camera` as a query string or JSON body when more than one phone is connected.
 
+## Shared lab setup
+
+For live OptiTrack overlays, the cameras feed a workstation running [Motive](https://optitrack.com/software/motive/). XRKineScope reads marker positions and rigid-body poses from that workstation. See [OptiTrack's equipment documentation](https://docs.optitrack.com/) for camera setup and the [motion capture streams wiki page](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams) for the Motive-to-desktop connection.
+
+| Lab detail | Where to find it |
+| --- | --- |
+| OptiTrack cameras | **TODO** — List the installed camera models, link their manuals, and give the serial numbers or a link to the lab inventory. |
+| Tracking volume | **TODO** — Give the building, room, and name or description of the tracking area. |
+| Room and workstation access | **TODO** — Add the lab contact or request form for room access and explain how authorized users obtain a Motive workstation login. |
+
 ## Open the pages
 
 CI uses Node.js 22. Phone HTTPS requires `openssl`, live NatNet and VRPN input requires Python 3, and drawing marker samples onto a saved clip requires `ffmpeg`. From the repository root:
@@ -58,9 +68,14 @@ npm run dev
 
 Open the printed `http://127.0.0.1:8731` address on the controlling computer. On the phone or headset, scan the desktop pairing QR code. Verify that the HTTPS address belongs to that computer before accepting its local certificate. On the phone, choose an ID and turn on **Camera** to start streaming. Use **Pair another device** when a picture is already visible.
 
-Each computer runs its own desktop and pairs its own devices. The pairing link grants device access until the server restarts. Keep it within the experiment team and scan again after a restart. Internet access can stay enabled.
+Each computer runs its own desktop and pairs its own devices. The pairing link stays with the local certificate, so a server restart, a page reload, or the phone screen turning off does not require another scan. A reboot of this computer clears it. Keep it within the experiment team and scan again after a reboot. Internet access can stay enabled.
 
 The [Ingest API guide](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) covers local measurements and authenticated remote publishers.
+
+Once both pages are open, calibrate in this order.
+
+1. [Calibrate the phone lens with a checkerboard](https://github.com/skim0119/XRKineScope/wiki/Phone-page#checkerboard-lens-calibration).
+2. [Align the phone with Motive using anchor markers](https://github.com/skim0119/XRKineScope/wiki/Space-sync).
 
 Motive NatNet and VRPN addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction keeps its own file at `script/config.ini`.
 

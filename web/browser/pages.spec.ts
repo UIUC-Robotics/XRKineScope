@@ -61,6 +61,7 @@ test("the desktop waits for a phone and refuses a shutter with none connected", 
 test("the phone keeps an id, opens the camera, and will not calibrate from zero views", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPhone(page, "lab-cam");
+  await expect(page.getByRole("status", { name: "Camera rigid body out of volume" })).toBeVisible();
   await page.getByRole("button", { name: "Take image" }).click();
   await expect(page.getByText("No calibration yet.")).toBeVisible();
   await page.getByRole("button", { name: "Calibration" }).click();
@@ -75,8 +76,10 @@ test("the phone keeps an id, opens the camera, and will not calibrate from zero 
 test("camera off releases the camera", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPhone(page, "lab-cam");
+  await expect(page.getByRole("status", { name: "Camera rigid body out of volume" })).toBeVisible();
   await page.getByRole("switch", { name: "Camera" }).uncheck();
   await expect(page.getByRole("switch", { name: "Camera" })).not.toBeChecked();
+  await expect(page.getByRole("status", { name: "Camera rigid body out of volume" })).toHaveCount(0);
   await expect(page.getByText("Camera off.")).toBeVisible();
   await expect
     .poll(() =>

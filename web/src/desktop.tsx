@@ -96,6 +96,7 @@ function DesktopApp() {
   const [dataOpacity, setDataOpacity] = useState(0.8);
   const [contrast, setContrast] = useState(1);
   const [freeze, setFreeze] = useState<Freeze | null>(null);
+  const [sharpening, setSharpening] = useState(false);
   const [extrinsic, setExtrinsic] = useState<Extrinsic | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [phoneUrls, setPhoneUrls] = useState<string[]>([]);
@@ -147,6 +148,19 @@ function DesktopApp() {
   const linkRef = useRef<WebSocket | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
+  const sharpGenRef = useRef(0);
+  const sharpCameraRef = useRef<string | null>(null);
+  const takeSharpRef = useRef<(jpeg: ArrayBuffer) => void>(() => undefined);
+  const freezeRef = useRef(freeze);
+  freezeRef.current = freeze;
+  const cacheRef = useRef(cache);
+  cacheRef.current = cache;
+  const cloudRef = useRef(markers);
+  cloudRef.current = markers;
+  const samplesRef = useRef(samples);
+  samplesRef.current = samples;
+  const circlesRef = useRef(0);
+  circlesRef.current = phase.kind === "collecting" ? phase.pixels.length : 0;
   const shownFrame = selected ? (frames.get(selected) ?? null) : null;
   const recording = links.find((link) => link.id === selected)?.recording ?? false;
 
@@ -184,6 +198,9 @@ function DesktopApp() {
   }, []);
 
   useEffect(() => {
+    sharpGenRef.current = 0;
+    sharpCameraRef.current = null;
+    setSharpening(false);
     setFreeze(null);
     setAim(null);
     setAttempt(null);
@@ -253,6 +270,11 @@ function DesktopApp() {
         if (event.data instanceof ArrayBuffer) {
           const unpacked = unpackFrame(event.data);
           if (!unpacked) return;
+          if (sharpCameraRef.current && unpacked.camera === sharpCameraRef.current) {
+            sharpCameraRef.current = null;
+            takeSharpRef.current(unpacked.jpeg);
+            return;
+          }
           setFrames((current) => {
             const next = new Map(current);
             next.set(unpacked.camera, unpacked.jpeg);
@@ -269,6 +291,10 @@ function DesktopApp() {
         }
         const note = parseNote(event.data);
         if (!note) return;
+        if (note.still && note.camera && note.camera === selectedRef.current && sharpGenRef.current !== 0) {
+          sharpCameraRef.current = note.camera;
+          return;
+        }
         if (note.motion && note.camera) {
           const camera = note.camera;
           const text = note.motion;
@@ -498,8 +524,49 @@ function DesktopApp() {
     return () => stage.removeEventListener("wheel", onWheel);
   }, []);
 
+  takeSharpRef.current = (jpeg) => {
+    const generation = sharpGenRef.current;
+    const previous = freezeRef.current;
+    if (generation === 0 || !previous) return;
+    void (async () => {
+      try {
+        const raw = await decodeJpeg(jpeg);
+        if (sharpGenRef.current !== generation || circlesRef.current > 0) return;
+        const lens = cacheRef.current;
+        const image = lens ? await undistortImageData(raw, lens) : raw;
+        if (sharpGenRef.current !== generation || circlesRef.current > 0) return;
+        const grown = image.width / previous.image.width;
+        if (grown > 1.05) {
+          setRadius((current) => Math.min(RING_MAX, Math.max(RING_MIN, Math.round(current * grown))));
+        }
+        setFreeze({
+          image: { width: image.width, height: image.height, rgba: new Uint8ClampedArray(image.data) },
+          markers: cloudRef.current.map(copyMarker),
+          bodies: bodyPoses(samplesRef.current),
+        });
+      } catch {
+        // Keep the preview freeze.
+      } finally {
+        if (sharpGenRef.current === generation) {
+          setSharpening(false);
+          setStatus((current) => (current === "Sharper frame…" ? null : current));
+        }
+      }
+    })();
+  };
+
+  function stopSharp() {
+    sharpGenRef.current = 0;
+    sharpCameraRef.current = null;
+    setSharpening(false);
+    setStatus((current) => (current === "Sharper frame…" ? null : current));
+  }
+
   function spaceSync() {
     if (!bitmap) return;
+    const generation = sharpGenRef.current + 1;
+    sharpGenRef.current = generation;
+    sharpCameraRef.current = null;
     setFreeze({
       image: { width: bitmap.width, height: bitmap.height, rgba: new Uint8ClampedArray(bitmap.rgba) },
       markers: markers.map(copyMarker),
@@ -511,9 +578,25 @@ function DesktopApp() {
     setActionNotice(null);
     cancelSearch();
     dispatch({ type: "reset" });
+    const ws = linkRef.current;
+    if (!selected || !ws || ws.readyState !== WebSocket.OPEN) {
+      sharpGenRef.current = 0;
+      setSharpening(false);
+      setStatus("The phone is not connected.");
+      return;
+    }
+    setSharpening(true);
+    setStatus("Sharper frame…");
+    ws.send(JSON.stringify({ command: "sync", camera: selected, ...currentLook() }));
+    window.setTimeout(() => {
+      if (sharpGenRef.current !== generation) return;
+      setSharpening(false);
+      setStatus((current) => (current === "Sharper frame…" ? null : current));
+    }, 2000);
   }
 
   function cancelPairing() {
+    stopSharp();
     setFreeze(null);
     setAim(null);
     clearAttempt();
@@ -551,6 +634,7 @@ function DesktopApp() {
 
   // shortcut: two taps within 400 ms cycle motion, debug figures, world fixtures, then clear. Marker clicks keep the picture while pairing.
   function onCanvasClick(event: MouseEvent<HTMLCanvasElement>) {
+    if (sharpening) return;
     if (clickable) {
       onPictureClick(event);
       return;
@@ -739,6 +823,7 @@ function DesktopApp() {
     }
     const wrote = await writeExtrinsic(tuned.pose, tuned.rms, width, height, body, tuned.bodyAt, views);
     if (!wrote) return;
+    stopSharp();
     setFreeze(null);
     setAim(null);
     clearAttempt();
@@ -814,6 +899,7 @@ function DesktopApp() {
     const rms = tuned?.rms ?? bodyPick.rms;
     const wrote = await writeExtrinsic(pose, rms, width, height, body, tuned?.bodyAt ?? copyRigid(bodyAt), views);
     if (!wrote) return;
+    stopSharp();
     setFreeze(null);
     setAim(null);
     clearAttempt();
@@ -826,7 +912,7 @@ function DesktopApp() {
   const shownMarkers = freeze && freeze.markers.length > 0 ? freeze.markers : markers;
   const sizeMismatch =
     extrinsic !== null && shown !== null && (extrinsic.width !== shown.width || extrinsic.height !== shown.height);
-  const clickable = freeze !== null && cache !== null && phase.kind === "collecting";
+  const clickable = freeze !== null && cache !== null && phase.kind === "collecting" && !sharpening;
   const buttons = calibrationButtons({
     frozen: freeze !== null,
     lens: cache !== null,

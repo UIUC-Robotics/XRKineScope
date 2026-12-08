@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { markersFromNatNet } from "./natnet";
+import { markersFromNatNet, natNetFrame } from "./natnet";
 
 function packet(parts: Uint8Array[]): Uint8Array {
   const size = parts.reduce((sum, part) => sum + part.length, 0);
@@ -53,4 +53,26 @@ it("lists asset markers and unlabeled points, and skips the duplicate all set", 
     { id: "unlabeled:0", position_m: [0.25, 0.5, -1.5] },
   ]);
   expect(markersFromNatNet(new Uint8Array([1, 0, 0, 0]))).toBeNull();
+  expect(natNetFrame(frame)?.bodies).toEqual([]);
+  expect(natNetFrame(frame)?.sets).toEqual(["arm_base"]);
+});
+
+it("reads a rigid body pose after the unlabeled cloud and skips the rest of its record", () => {
+  const arm = new Uint8Array([...name("arm_cam1"), ...i32(1), ...vec(1, 2, 3)]);
+  const pose = new Uint8Array([
+    ...i32(1),
+    ...i32(38),
+    ...i32(72),
+    ...vec(0.25, 0.5, 1.5),
+    ...f32(0),
+    ...f32(0),
+    ...f32(0),
+    ...f32(2),
+    ...new Uint8Array(44),
+  ]);
+  const frame = packet([i32(10), i32(1), i32(arm.length), arm, i32(0), i32(0), pose]);
+  expect(natNetFrame(frame)?.sets).toEqual(["arm_cam1"]);
+  expect(natNetFrame(frame)?.bodies).toEqual([
+    { id: 38, position_m: [0.25, 0.5, 1.5], rotation: [0, 0, 0, 1] },
+  ]);
 });

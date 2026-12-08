@@ -9,6 +9,7 @@ import {
   scaledLens,
   type Extrinsic,
   type GridStroke,
+  type GridTag,
   type Lens,
   type Marker,
   type Pixel,
@@ -48,6 +49,8 @@ export type OverlayTag = {
   readonly text: string;
   readonly tip: Pixel;
   readonly at: Pixel;
+  readonly arrow?: boolean;
+  readonly fill?: string;
 };
 
 export type GlyphInk = {
@@ -72,10 +75,11 @@ export type OverlayDraw = {
 const AXIS_COLOR = { x: "#ff5a5a", y: "#3ddc84", z: "#6ab7ff" } as const;
 const BODY_COLOR = ["#6ab7ff", "#3ddc84", "#ff5a5a", "#d28bff", "#f2e38a", "#7ee0d6"] as const;
 const GRID_COLOR = {
-  positive: "#aeb6c0",
-  negative: "#6e757e",
-  neutral: "#8a9098",
+  positive: "#4e5660",
+  negative: "#343a40",
+  neutral: "#464d55",
 } as const;
+export const TICK_FILL = "#ff3b30";
 const STAND_IN: Rigid = { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [0, 0, 0] };
 const EMPTY_SENT: SentDraw = { dots: [], lines: [], triads: [], fins: [], stations: [] };
 
@@ -123,9 +127,10 @@ export function projectOverlay(
     );
     sent = joinSent(sent, debug);
     caption = DEBUG_CAPTION;
-    tags = projectDebugTags(lens, pose, place);
+    // Callouts sit in the camera frame with the figures. The live pose would stick them to the world fixtures.
+    tags = projectDebugTags(lens, STAND_IN, place);
   }
-  if (fixture && fitted && inVolume) {
+  if (fixture && fitted && inVolume && !(look.debug && look.stream)) {
     const fixtures = projectSent(
       lens,
       pose,
@@ -137,17 +142,19 @@ export function projectOverlay(
     );
     sent = joinSent(sent, fixtures);
     if (!axes) axes = originAxes(lens, pose, place);
-    grid = floorGrid(lens, pose, place).map((points) => ({ points, polarity: "neutral" as const }));
+    const floor = floorGrid(lens, pose, place);
+    grid = [...floor.lines];
+    tags = [...tags, ...tickTags(floor.tags)];
   }
   if (fitted && inVolume && look.gridCartesian) {
     const drawn = cartesianGrid(lens, pose, place);
     grid = [...grid, ...drawn.lines];
-    tags = [...tags, ...drawn.tags];
+    tags = [...tags, ...tickTags(drawn.tags)];
   }
   if (fitted && inVolume && look.gridCylinder) {
     const drawn = cylinderGrid(lens, pose, place);
     grid = [...grid, ...drawn.lines];
-    tags = [...tags, ...drawn.tags];
+    tags = [...tags, ...tickTags(drawn.tags)];
   }
   return {
     dots,
@@ -348,14 +355,19 @@ function paintCaption(ctx: CanvasRenderingContext2D, caption: string, px: number
   ctx.fillText(caption, x, y);
 }
 
+function tickTags(tags: readonly GridTag[]): OverlayTag[] {
+  return tags.map((tag) => ({ text: tag.text, tip: tag.tip, at: tag.at, arrow: false, fill: TICK_FILL }));
+}
+
 function paintTags(ctx: CanvasRenderingContext2D, tags: readonly OverlayTag[], px: number, line: number) {
   if (tags.length === 0) return;
   ctx.font = `${12 * px}px sans-serif`;
   ctx.lineWidth = Math.max(1, px);
   for (const tag of tags) {
+    const fill = tag.fill ?? "#eceae4";
+    if (tag.arrow !== false) strokeArrow(ctx, fill, tag.tip, tag.at, line * 0.7);
     ctx.strokeStyle = "#1a1c20";
-    ctx.fillStyle = "#eceae4";
-    strokeArrow(ctx, "#eceae4", tag.tip, tag.at, line * 0.7);
+    ctx.fillStyle = fill;
     ctx.strokeText(tag.text, tag.at.u + 4 * px, tag.at.v);
     ctx.fillText(tag.text, tag.at.u + 4 * px, tag.at.v);
   }

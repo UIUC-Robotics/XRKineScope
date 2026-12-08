@@ -1,9 +1,20 @@
 import { useEffect, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
-import { cameraRequests, frameFits, isPermissionError, PREVIEW_IDLE_MS, previewDue, recordBits, sameFrameShape } from "./camera";
+import {
+  cameraRequests,
+  frameFits,
+  isPermissionError,
+  PREVIEW_IDLE_MS,
+  PREVIEW_LONG_SIDE,
+  previewDue,
+  recordBits,
+  sameFrameShape,
+  SYNC_JPEG_QUALITY,
+  SYNC_LONG_SIDE,
+} from "./camera";
 import { phoneReconnectMs } from "./link";
-import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type PictureLook } from "./control";
+import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type CaptureCommand, type PictureLook } from "./control";
 import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
 import { formatMocap, formatMotion, joinMotion, motionSample } from "./motion";
 import {
@@ -33,6 +44,17 @@ import {
 import "./styles.css";
 
 type Glance = "off" | "imu" | "items" | "rig";
+
+function glanceFromLook(look: PictureLook): Glance {
+  if (look.debug) return "items";
+  if (look.fixture) return "rig";
+  return "off";
+}
+
+function shownGlance(local: Glance, remote: Glance): Glance {
+  return local !== "off" ? local : remote;
+}
+
 type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
 type FrameStamp = { mediaTime: number; date: number };
@@ -66,7 +88,8 @@ function PhoneApp() {
   const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
   cameraRef.current = cameraId ?? "";
-  const commands = useRef<(command: "photo" | "record" | "record_start" | "record_stop") => void>(() => undefined);
+  const commands = useRef<(command: CaptureCommand) => void>(() => undefined);
+  const syncShot = useRef<() => void>(() => undefined);
   const [session, dispatch] = useReducer(reduceApp, initialSession);
   const cacheRef = useRef(session.cache);
   cacheRef.current = session.cache;
@@ -78,6 +101,7 @@ function PhoneApp() {
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
+  const [lookGlance, setLookGlance] = useState<Glance>("off");
   const [figureOpacity, setFigureOpacity] = useState(0.8);
   const [streamOn, setStreamOn] = useState(true);
   const [axisM, setAxisM] = useState(AXIS_M);
@@ -103,6 +127,7 @@ function PhoneApp() {
   const samplesRef = useRef<readonly SceneSample[]>([]);
   const extrinsicRef = useRef<Extrinsic | null>(null);
   const [motion, setMotion] = useState<string | null>(null);
+  const [inVolume, setInVolume] = useState(false);
   const itemsRef = useRef<HTMLCanvasElement | null>(null);
   const dataRef = useRef<HTMLCanvasElement | null>(null);
   const motionRef = useRef({
@@ -119,6 +144,11 @@ function PhoneApp() {
   });
   const sessionKind = useRef(session.kind);
   sessionKind.current = session.kind;
+
+  function refreshVolume() {
+    const next = bodyInVolume(extrinsicRef.current, samplesRef.current);
+    setInVolume((current) => (current === next ? current : next));
+  }
 
   function refreshMotionGlance() {
     const state = motionRef.current;
@@ -193,11 +223,13 @@ function PhoneApp() {
     if (!cameraId) {
       dispatch({ type: "loaded", cache: null });
       extrinsicRef.current = null;
+      setInVolume(false);
       setLoadSettled(false);
       return undefined;
     }
     dispatch({ type: "loaded", cache: null });
     extrinsicRef.current = null;
+    setInVolume(false);
     setLoadSettled(false);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
@@ -216,6 +248,7 @@ function PhoneApp() {
             : null;
         if (!cancelled) {
           extrinsicRef.current = parseExtrinsic(wrapped);
+          refreshVolume();
           refreshMotionGlance();
         }
       } catch {
@@ -240,6 +273,8 @@ function PhoneApp() {
     let retry = 0;
     let restoreTimer = 0;
     let mutedTrack: MediaStreamTrack | null = null;
+    samplesRef.current = [];
+    setInVolume(false);
 
     const connect = () => {
       named = false;
@@ -278,12 +313,14 @@ function PhoneApp() {
         }
         if (isRecord(value) && value.kind === "extrinsic" && value.camera === cameraRef.current) {
           extrinsicRef.current = parseExtrinsic(value.extrinsic);
+          refreshVolume();
           refreshMotionGlance();
           return;
         }
         const scene = parseSceneMessage(value);
         if (scene) {
           samplesRef.current = scene;
+          refreshVolume();
           refreshMotionGlance();
         }
       };
@@ -305,9 +342,52 @@ function PhoneApp() {
 
     // shortcut: main-thread JPEG, 20 fps idle and 10 fps while recording. WebRTC when the desktop should match the clip.
     const preview = document.createElement("canvas");
+    const stillCanvas = document.createElement("canvas");
     let sentAt = 0;
+    let hold = false;
+    let waitTimer = 0;
+    // shortcut: one sharper still for Space sync. The live preview stays small.
+    const sendStill = () => {
+      if (!alive || hold) return;
+      hold = true;
+      const pump = () => {
+        const ws = socket;
+        const video = videoRef.current;
+        if (!alive || !ws || ws.readyState !== WebSocket.OPEN || !video) {
+          hold = false;
+          return;
+        }
+        void captureJpeg(video, SYNC_JPEG_QUALITY, SYNC_LONG_SIDE, stillCanvas)
+          .then((blob) => {
+            if (!blob || !alive || ws.readyState !== WebSocket.OPEN) return;
+            return blob.arrayBuffer().then((bytes) => {
+              if (!alive || ws.readyState !== WebSocket.OPEN) return;
+              ws.send(JSON.stringify({ still: true }));
+              ws.send(bytes);
+            });
+          })
+          .finally(() => {
+            hold = false;
+          });
+      };
+      if (!sending) {
+        pump();
+        return;
+      }
+      waitTimer = window.setInterval(() => {
+        if (!alive) {
+          window.clearInterval(waitTimer);
+          hold = false;
+          return;
+        }
+        if (sending) return;
+        window.clearInterval(waitTimer);
+        pump();
+      }, 20);
+    };
+    syncShot.current = sendStill;
     const timer = window.setInterval(() => {
-      if (!alive || sending || document.hidden) return;
+      if (!alive || sending || hold || document.hidden) return;
       const recorder = recorderRef.current;
       const recording = recorder !== null && recorder.state !== "inactive";
       if (!previewDue(recording, performance.now() - sentAt)) return;
@@ -316,7 +396,7 @@ function PhoneApp() {
       if (!named || !ws || ws.readyState !== WebSocket.OPEN || !video || video.videoWidth === 0) return;
       sending = true;
       sentAt = performance.now();
-      void captureJpeg(video, 0.7, 960, preview)
+      void captureJpeg(video, 0.7, PREVIEW_LONG_SIDE, preview)
         .then((blob) => {
           if (!blob || !alive || ws.readyState !== WebSocket.OPEN) return;
           return blob.arrayBuffer().then((bytes) => {
@@ -398,6 +478,8 @@ function PhoneApp() {
       dropUnmute();
       alive = false;
       window.clearInterval(timer);
+      window.clearInterval(waitTimer);
+      syncShot.current = () => undefined;
       window.clearTimeout(retry);
       window.clearTimeout(restoreTimer);
       if (linkRef.current === socket) linkRef.current = null;
@@ -452,7 +534,7 @@ function PhoneApp() {
         extrinsicRef.current,
         markersRef.current,
         samplesRef.current,
-        { ...look, opacity: 1, fixture: look.fixture || motionRef.current.glance === "rig" },
+        { ...look, opacity: 1, fixture: shownGlance(motionRef.current.glance, glanceFromLook(look)) === "rig" },
       );
       frame = requestAnimationFrame(paint);
     };
@@ -465,7 +547,7 @@ function PhoneApp() {
   }, [playing]);
 
   useEffect(() => {
-    if (glance !== "items") return undefined;
+    if (shownGlance(glance, lookGlance) !== "items") return undefined;
     const video = videoRef.current;
     const canvas = itemsRef.current;
     if (!video || !canvas) return undefined;
@@ -485,7 +567,7 @@ function PhoneApp() {
     paint();
     video.addEventListener("resize", paint);
     return () => video.removeEventListener("resize", paint);
-  }, [glance, figureOpacity, streamOn, axisM, finM, markerPx]);
+  }, [glance, lookGlance, figureOpacity, streamOn, axisM, finM, markerPx]);
 
   useEffect(() => {
     if (session.kind !== "solving") return undefined;
@@ -833,6 +915,7 @@ function PhoneApp() {
 
   function holdLook(look: PictureLook) {
     lookRef.current = look;
+    setLookGlance(glanceFromLook(look));
     setFigureOpacity(look.opacity);
     setStreamOn(look.stream);
     setAxisM(look.axisM);
@@ -848,13 +931,12 @@ function PhoneApp() {
 
   function savedLook(): PictureLook {
     const look = lookRef.current;
-    const figures = look.debug || motionRef.current.glance === "items";
-    const fixture = look.fixture || motionRef.current.glance === "rig";
+    const mode = shownGlance(motionRef.current.glance, glanceFromLook(look));
     return {
       contrast: look.contrast,
       opacity: look.opacity,
-      debug: figures && look.stream,
-      fixture,
+      debug: mode === "items" && look.stream,
+      fixture: mode === "rig",
       stream: look.stream,
       origin: look.origin,
       bodies: look.bodies,
@@ -872,6 +954,7 @@ function PhoneApp() {
     if (command === "photo") void takeImage();
     else if (command === "record_start") void startRecord();
     else if (command === "record_stop") stopRecord();
+    else if (command === "sync") syncShot.current();
     else void toggleRecord();
   };
 
@@ -993,6 +1076,13 @@ function PhoneApp() {
         ) : null}
         {motion ? <pre className="motion">{motion}</pre> : null}
       </form>
+      {playing ? (
+        <span
+          className={inVolume ? "volume-dot on" : "volume-dot"}
+          role="status"
+          aria-label={inVolume ? "Camera rigid body in volume" : "Camera rigid body out of volume"}
+        />
+      ) : null}
       <label className="camera-toggle">
         <CameraGlyph />
         <input
@@ -1012,7 +1102,7 @@ function PhoneApp() {
       </div>
       {playing ? <canvas ref={dataRef} className="figures" role="img" aria-label="Measured data" /> : null}
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
-      {glance === "items" ? (
+      {shownGlance(glance, lookGlance) === "items" ? (
         <canvas ref={itemsRef} className="figures" role="img" aria-label="Debug figures" />
       ) : null}
       <div className="bar phone">
@@ -1269,6 +1359,11 @@ function motionWithMocap(imu: string, extrinsic: Extrinsic | null, samples: read
     quaternion: [pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w],
   });
   return joinMotion(imu, mocap) ?? imu;
+}
+
+function bodyInVolume(extrinsic: Extrinsic | null, samples: readonly SceneSample[]): boolean {
+  const body = extrinsic?.body ?? null;
+  return body !== null && poseForBody(samples, body) !== null;
 }
 
 function readStoredCamera(): string {

@@ -1,6 +1,6 @@
 import { projectDistorted, rigidBodyName, type Extrinsic, type Marker, type Pixel, type Vec3 } from "./anchors";
 import type { PictureLook } from "./control";
-import { glyphInk, projectOverlay, type OverlayDraw, type OverlayTag } from "./picture";
+import { glyphInk, projectOverlay, TICK_FILL, type OverlayDraw, type OverlayTag } from "./picture";
 import type { SceneSample } from "./scene";
 import type { CalibrationCache } from "./session";
 import { applyContrast } from "./tone";
@@ -14,10 +14,11 @@ const CREAM: Rgb = [236, 234, 228];
 const INK: Rgb = [26, 28, 32];
 const HUB: Rgb = [255, 31, 31];
 const GRID_RGB = {
-  positive: [174, 182, 192],
-  negative: [110, 117, 126],
-  neutral: [138, 144, 152],
+  positive: [78, 86, 96],
+  negative: [52, 58, 64],
+  neutral: [70, 77, 85],
 } as const satisfies Record<"positive" | "negative" | "neutral", Rgb>;
+const TICK_RGB: Rgb = [255, 59, 48];
 const AXIS = { x: [255, 90, 90], y: [61, 220, 132], z: [106, 183, 255] } as const;
 const BODY: readonly Rgb[] = [
   [106, 183, 255],
@@ -285,8 +286,9 @@ function paintTagsRgb(
   line: number,
 ): void {
   for (const tag of tags) {
-    strokeArrow(rgb, width, height, tag.tip, tag.at, CREAM, opacity, line * 0.7);
-    paintCaptionRgb(rgb, width, height, tag.text, opacity, px, tag.at.u + 4 * px, tag.at.v);
+    const fill = tag.fill === TICK_FILL ? TICK_RGB : CREAM;
+    if (tag.arrow !== false) strokeArrow(rgb, width, height, tag.tip, tag.at, fill, opacity, line * 0.7);
+    paintCaptionRgb(rgb, width, height, tag.text, opacity, px, tag.at.u + 4 * px, tag.at.v, fill);
   }
 }
 
@@ -299,6 +301,7 @@ function paintCaptionRgb(
   px: number,
   originU?: number,
   originV?: number,
+  fill: Rgb = CREAM,
 ): void {
   if (typeof OffscreenCanvas === "undefined") return;
   const size = Math.max(12, Math.round(14 * px));
@@ -311,7 +314,7 @@ function paintCaptionRgb(
   ctx.font = `${size}px sans-serif`;
   ctx.lineWidth = Math.max(1, px);
   ctx.strokeStyle = "#1a1c20";
-  ctx.fillStyle = "#eceae4";
+  ctx.fillStyle = `#${fill.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
   ctx.strokeText(caption, 0, size);
   ctx.fillText(caption, 0, size);
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);

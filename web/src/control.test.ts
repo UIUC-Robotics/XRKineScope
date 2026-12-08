@@ -137,4 +137,12 @@ it("forwards a phone capture note to the desktop", () => {
     kind: "note",
     note: { recording: true, date: 10, takeId: "6f1b9c3e-1b2a-4c5d-8e9f-0a1b2c3d4e5f" },
   });
+  expect(textRoute("desktop", JSON.stringify({ command: "sync", camera: "phone-a" }))).toEqual({
+    kind: "command",
+    command: "sync",
+    camera: "phone-a",
+    look: null,
+  });
+  expect(textRoute("phone", JSON.stringify({ still: true }))).toEqual({ kind: "note", note: { still: true } });
+  expect(textRoute("phone", JSON.stringify({ still: false }))).toEqual({ kind: "drop" });
 });

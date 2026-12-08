@@ -91,16 +91,34 @@ it("places 30 cm origin axes when world zero is in front of the lens", () => {
   expect(originAxes(lens, pose)).toBeNull();
 });
 
-it("projects an XZ floor grid in front of the lens", () => {
+it("projects an XY floor grid in front of the lens", () => {
   const ahead: Rigid = { rotation: pose.rotation, translation: [0, 0, 2] };
-  const lines = floorGrid(lens, ahead, project, 1, 1);
+  const grid = floorGrid(lens, ahead, project, 1, 1);
+  const lines = grid.lines.map((line) => line.points);
   expect(lines.length).toBeGreaterThan(0);
   expect(lines.every((line) => line.length === 2)).toBe(true);
-  const center = lines.find((line) => line[0]?.u === 500 && line[0]?.v === 400 && line[1]?.u === 1000);
-  expect(center).toEqual([
+  const alongX = lines.find((line) => line[0]?.u === 500 && line[0]?.v === 400 && line[1]?.u === 1000 && line[1]?.v === 400);
+  expect(alongX).toEqual([
     { u: 500, v: 400 },
     { u: 1000, v: 400 },
   ]);
+  const alongY = lines.find((line) => line[0]?.u === 500 && line[0]?.v === 400 && line[1]?.u === 500 && line[1]?.v === 900);
+  expect(alongY).toEqual([
+    { u: 500, v: 400 },
+    { u: 500, v: 900 },
+  ]);
+  const tracked = trackPlace();
+  const tagged = floorGrid(lens, pose, tracked.place, 1, 1);
+  const tips = tagged.tags.map((tag) => worldAt(tracked.worlds, tag.tip));
+  expect(tips).toEqual(
+    expect.arrayContaining([
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+    ]),
+  );
+  expect(tagged.tags.map((tag) => tag.text)).toEqual(["1", "1", "1", "1"]);
 });
 
 function trackPlace() {
@@ -119,29 +137,33 @@ function worldAt(worlds: readonly Vec3[], pixel: { u: number }): Vec3 {
   return point;
 }
 
+function rayDegrees(point: Vec3): number | null {
+  const radius = Math.hypot(point[0], point[1]);
+  if (radius < 1e-6 || Math.abs(point[2]) > 1e-6) return null;
+  return Math.round(((Math.atan2(point[1], point[0]) * 180) / Math.PI + 360) % 360);
+}
+
 function inCartesian(point: Vec3, extent: number): boolean {
   const [x, y, z] = point;
-  const xy = Math.abs(z) <= 1e-6 && x <= 1e-6 && x >= -extent - 1e-6 && y <= 1e-6 && y >= -extent - 1e-6;
-  const xz = Math.abs(y) <= 1e-6 && x >= -1e-6 && x <= extent + 1e-6 && z >= -1e-6 && z <= extent + 1e-6;
-  const yz = Math.abs(x) <= 1e-6 && y >= -1e-6 && y <= extent + 1e-6 && z >= -1e-6 && z <= extent + 1e-6;
+  const xy = Math.abs(z) <= 1e-6 && Math.abs(x) <= extent + 1e-6 && Math.abs(y) <= extent + 1e-6;
+  const xz = Math.abs(y) <= 1e-6 && Math.abs(x) <= extent + 1e-6 && z >= -1e-6 && z <= extent + 1e-6;
+  const yz = Math.abs(x) <= 1e-6 && Math.abs(y) <= extent + 1e-6 && z >= -1e-6 && z <= extent + 1e-6;
   return xy || xz || yz;
 }
 
-it("keeps cartesian planes in the negative XY quadrant and the positive XZ and YZ quadrants", () => {
+it("fills the XY floor and draws positive Z on the XZ and YZ planes", () => {
   const { worlds, place } = trackPlace();
   const grid = cartesianGrid(lens, pose, place, 2, 1);
   expect(grid.lines.length).toBeGreaterThan(0);
   expect(worlds.every((point) => inCartesian(point, 2))).toBe(true);
-  expect(worlds.some((point) => point[0] > 1e-6 && point[1] < -1e-6)).toBe(false);
   expect(worlds.some((point) => point[2] < -1e-6)).toBe(false);
-  expect(worlds.some((point) => point[0] < -1e-6 && point[2] > 1e-6)).toBe(false);
-  expect(worlds.some((point) => point[1] < -1e-6 && point[2] > 1e-6)).toBe(false);
-  expect(worlds.some((point) => point[1] > 1e-6 && Math.abs(point[0]) > 1e-6)).toBe(false);
+  expect(worlds.some((point) => Math.abs(point[2]) <= 1e-6 && point[0] > 1 && point[1] > 1)).toBe(true);
+  expect(worlds.some((point) => Math.abs(point[2]) <= 1e-6 && point[0] < -1 && point[1] < -1)).toBe(true);
+  expect(worlds.some((point) => Math.abs(point[1]) <= 1e-6 && point[2] > 1 && point[0] > 1)).toBe(true);
+  expect(worlds.some((point) => Math.abs(point[0]) <= 1e-6 && point[2] > 1 && point[1] < -1)).toBe(true);
 
-  const along = new Set<number>();
-  let negativeXY = false;
-  let positiveXZ = false;
-  let positiveYZ = false;
+  let floor = false;
+  let positiveZ = false;
   for (const line of grid.lines) {
     expect(line.points).toHaveLength(2);
     const start = line.points[0];
@@ -149,44 +171,23 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
     if (!start || !end) continue;
     const a = worldAt(worlds, start);
     const b = worldAt(worlds, end);
-    const xy = Math.abs(a[2]) <= 1e-6 && Math.abs(b[2]) <= 1e-6 && (a[0] < -1e-6 || b[0] < -1e-6 || a[1] < -1e-6 || b[1] < -1e-6);
-    if (xy) {
-      expect(a[0]).toBeLessThanOrEqual(1e-6);
-      expect(b[0]).toBeLessThanOrEqual(1e-6);
-      expect(a[1]).toBeLessThanOrEqual(1e-6);
-      expect(b[1]).toBeLessThanOrEqual(1e-6);
-      expect(line.polarity).toBe("negative");
-      negativeXY = true;
+    const span = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    if (span < 0.2) continue;
+    const xy = Math.abs(a[2]) <= 1e-6 && Math.abs(b[2]) <= 1e-6;
+    if (xy && (Math.abs(a[0]) > 1e-6 || Math.abs(b[0]) > 1e-6 || Math.abs(a[1]) > 1e-6 || Math.abs(b[1]) > 1e-6)) {
+      expect(line.polarity).toBe("neutral");
+      floor = true;
     }
-    const xz = Math.abs(a[1]) <= 1e-6 && Math.abs(b[1]) <= 1e-6 && (a[0] > 1e-6 || b[0] > 1e-6 || a[2] > 1e-6 || b[2] > 1e-6);
-    if (xz) {
-      expect(a[0]).toBeGreaterThanOrEqual(-1e-6);
-      expect(b[0]).toBeGreaterThanOrEqual(-1e-6);
+    const rising = a[2] > 1e-6 || b[2] > 1e-6;
+    if (rising) {
       expect(a[2]).toBeGreaterThanOrEqual(-1e-6);
       expect(b[2]).toBeGreaterThanOrEqual(-1e-6);
       expect(line.polarity).toBe("positive");
-      if (a[0] > 0 && b[0] > 0 && (a[2] > 0 || b[2] > 0)) positiveXZ = true;
-    }
-    const yz = Math.abs(a[0]) <= 1e-6 && Math.abs(b[0]) <= 1e-6 && (a[1] > 1e-6 || b[1] > 1e-6 || a[2] > 1e-6 || b[2] > 1e-6);
-    if (yz) {
-      expect(a[1]).toBeGreaterThanOrEqual(-1e-6);
-      expect(b[1]).toBeGreaterThanOrEqual(-1e-6);
-      expect(a[2]).toBeGreaterThanOrEqual(-1e-6);
-      expect(b[2]).toBeGreaterThanOrEqual(-1e-6);
-      expect(line.polarity).toBe("positive");
-      if (a[1] > 0 && b[1] > 0 && (a[2] > 0 || b[2] > 0)) positiveYZ = true;
-    }
-    if (a[1] === -1 && b[1] === -1 && a[2] === 0 && b[2] === 0) {
-      along.add(a[0]);
-      along.add(b[0]);
+      positiveZ = true;
     }
   }
-  expect(negativeXY).toBe(true);
-  expect(positiveXZ).toBe(true);
-  expect(positiveYZ).toBe(true);
-  expect(along.size).toBeGreaterThan(2);
-  expect(grid.lines.some((line) => line.polarity === "positive")).toBe(true);
-  expect(grid.lines.some((line) => line.polarity === "negative")).toBe(true);
+  expect(floor).toBe(true);
+  expect(positiveZ).toBe(true);
 
   expect(grid.tags.map((tag) => tag.text)).toEqual(expect.arrayContaining(["1", "2"]));
   expect(grid.tags.some((tag) => tag.text === "0")).toBe(false);
@@ -200,16 +201,16 @@ it("keeps cartesian planes in the negative XY quadrant and the positive XZ and Y
   }
 });
 
-it("defaults the cartesian grid to a 10 m reach", () => {
+it("defaults the cartesian grid to x and y within 8 m and z from 0 to 8 m", () => {
   const { worlds, place } = trackPlace();
   cartesianGrid(lens, pose, place);
-  expect(worlds.some((point) => Math.abs(point[0]) >= 9.9 || Math.abs(point[1]) >= 9.9 || Math.abs(point[2]) >= 9.9)).toBe(
-    true,
-  );
-  expect(worlds.every((point) => inCartesian(point, 10))).toBe(true);
+  expect(worlds.some((point) => Math.abs(point[0]) >= 7.9 && Math.abs(point[2]) <= 1e-6)).toBe(true);
+  expect(worlds.some((point) => Math.abs(point[1]) >= 7.9 && Math.abs(point[2]) <= 1e-6)).toBe(true);
+  expect(worlds.some((point) => point[2] >= 7.9)).toBe(true);
+  expect(worlds.every((point) => inCartesian(point, 8))).toBe(true);
 });
 
-it("draws cylinder rings on the floor and meter ticks on the Y and Z axes", () => {
+it("draws round cylinder rings on the XY floor out to 8 m", () => {
   const { worlds, place } = trackPlace();
   const grid = cylinderGrid(lens, pose, place, 2, 1);
   const circles = grid.lines.filter((line) => {
@@ -218,40 +219,70 @@ it("draws cylinder rings on the floor and meter ticks on the Y and Z axes", () =
     if (!start || !end) return false;
     const a = worldAt(worlds, start);
     const b = worldAt(worlds, end);
-    const left = Math.hypot(a[0], a[2]);
-    const right = Math.hypot(b[0], b[2]);
-    return Math.abs(a[1]) <= 1e-6 && Math.abs(b[1]) <= 1e-6 && Math.abs(left - right) <= 1e-6 && left > 0.5;
+    const left = Math.hypot(a[0], a[1]);
+    const right = Math.hypot(b[0], b[1]);
+    return Math.abs(a[2]) <= 1e-6 && Math.abs(b[2]) <= 1e-6 && Math.abs(left - right) <= 1e-6 && left > 0.5;
   });
   const radii = new Set(
-    circles.map((line) => Math.round(Math.hypot(worldAt(worlds, line.points[0]!)[0], worldAt(worlds, line.points[0]!)[2]))),
+    circles.map((line) => Math.round(Math.hypot(worldAt(worlds, line.points[0]!)[0], worldAt(worlds, line.points[0]!)[1]))),
   );
   expect(radii).toEqual(new Set([1, 2]));
-  expect(circles.some((line) => worldAt(worlds, line.points[0]!)[0] > 0 && worldAt(worlds, line.points[0]!)[2] > 0)).toBe(true);
-  expect(circles.some((line) => worldAt(worlds, line.points[0]!)[0] < 0 && worldAt(worlds, line.points[0]!)[2] < 0)).toBe(true);
+  expect(circles.some((line) => worldAt(worlds, line.points[0]!)[0] > 0 && worldAt(worlds, line.points[0]!)[1] > 0)).toBe(true);
+  expect(circles.some((line) => worldAt(worlds, line.points[0]!)[0] < 0 && worldAt(worlds, line.points[0]!)[1] < 0)).toBe(true);
+  expect(circles.every((line) => Math.abs(worldAt(worlds, line.points[0]!)[2]) <= 1e-6)).toBe(true);
   let longest = 0;
+  const segments = new Map<number, number>();
   for (const line of circles) {
     const a = worldAt(worlds, line.points[0]!);
     const b = worldAt(worlds, line.points[1]!);
-    longest = Math.max(longest, Math.hypot(a[0] - b[0], a[2] - b[2]));
+    const radius = Math.round(Math.hypot(a[0], a[1]));
+    segments.set(radius, (segments.get(radius) ?? 0) + 1);
+    longest = Math.max(longest, Math.hypot(a[0] - b[0], a[1] - b[1]));
   }
-  expect(longest).toBeLessThan(0.5);
-  expect(worlds.some((point) => point[1] < -1e-6)).toBe(false);
+  expect(longest).toBeLessThan(0.13);
+  expect(segments.get(1)).toBeGreaterThanOrEqual(72);
+  const spokeDegrees = new Set<number>();
+  for (const line of grid.lines) {
+    const start = line.points[0];
+    const end = line.points[1];
+    if (!start || !end) continue;
+    const a = worldAt(worlds, start);
+    const b = worldAt(worlds, end);
+    const left = rayDegrees(a);
+    const right = rayDegrees(b);
+    if (left === null || right === null || left !== right) continue;
+    if (Math.abs(Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1])) < 0.2) continue;
+    spokeDegrees.add(left);
+  }
+  expect([...spokeDegrees].sort((left, right) => left - right)).toEqual([
+    0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330,
+  ]);
+  expect(worlds.some((point) => rayDegrees(point) === 30 && Math.hypot(point[0], point[1]) >= 1.99)).toBe(true);
+  expect(worlds.some((point) => point[2] < -1e-6)).toBe(false);
 
-  const onY = grid.tags.filter((tag) => {
+  const onX = grid.tags.filter((tag) => {
     const tip = worldAt(worlds, tag.tip);
-    return Math.abs(tip[0]) <= 1e-6 && Math.abs(tip[2]) <= 1e-6 && tip[1] > 0;
+    return Math.abs(tip[1]) <= 1e-6 && Math.abs(tip[2]) <= 1e-6 && Math.abs(tip[0]) > 0.5;
   });
   const onPositiveZ = grid.tags.filter((tag) => worldAt(worlds, tag.tip)[2] > 0.5);
-  const onNegativeZ = grid.tags.filter((tag) => worldAt(worlds, tag.tip)[2] < -0.5);
-  expect(onY.map((tag) => tag.text).sort()).toEqual(["1", "2"]);
+  expect(onX.map((tag) => tag.text).sort()).toEqual(["1", "1", "2", "2"]);
   expect(onPositiveZ.map((tag) => tag.text).sort()).toEqual(["1", "2"]);
-  expect(onNegativeZ.map((tag) => tag.text).sort()).toEqual(["1", "2"]);
+  expect(grid.tags.some((tag) => worldAt(worlds, tag.tip)[2] < -0.5)).toBe(false);
   for (const tag of grid.tags) {
     const tip = worldAt(worlds, tag.tip);
-    const meters = Math.abs(tip[0]) <= 1e-6 && Math.abs(tip[2]) <= 1e-6 ? tip[1] : tip[2];
+    const meters = Math.abs(tip[0]) <= 1e-6 && Math.abs(tip[1]) <= 1e-6 ? tip[2] : tip[0];
     expect(tag.text).toBe(String(Math.round(Math.abs(meters))));
     expect(tag.text.startsWith("-")).toBe(false);
   }
+
+  const reach = cylinderGrid(lens, pose, place);
+  const far = reach.lines.some((line) => {
+    const start = line.points[0];
+    if (!start) return false;
+    const point = worldAt(worlds, start);
+    return Math.hypot(point[0], point[1]) >= 7.9 && Math.abs(point[2]) <= 1e-6;
+  });
+  expect(far).toBe(true);
 });
 
 it("maps the fitted bitmap center and ignores the letterbox", () => {

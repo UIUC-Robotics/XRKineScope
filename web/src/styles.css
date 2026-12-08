@@ -175,15 +175,36 @@ body,
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.82) 36%);
 }
 
+.volume-dot {
+  position: absolute;
+  z-index: 4;
+  top: calc(16px + env(safe-area-inset-top));
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background: var(--danger);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.volume-dot.on {
+  background: var(--success);
+}
+
 .camera-toggle {
   position: absolute;
   z-index: 4;
   top: calc(12px + env(safe-area-inset-top));
   right: 16px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0;
+  gap: 12px;
+  min-height: 44px;
+  margin: -11px 0;
+  padding: 11px 0;
   color: var(--text);
   filter: drop-shadow(0 1px 2px #000);
 }
@@ -482,6 +503,14 @@ button.capture.stop:focus-visible {
   gap: 12px;
   color: var(--text);
   font-size: 16px;
+}
+
+.layers label:not(.tune) {
+  min-height: 44px;
+}
+
+.layers details.advanced label + label {
+  margin-top: 8px;
 }
 
 :is(.layers, .camera-toggle) input[type="checkbox"] {

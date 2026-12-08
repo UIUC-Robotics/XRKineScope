@@ -5,8 +5,9 @@ import struct
 import sys
 import time
 
-# Cookie matches through "vrpn: ver. 07." so an older Motive server still accepts it.
-COOKIE = b"vrpn: ver. 07.39 0" + bytes(6)
+# 24 bytes. Motive reads the log-mode digit at index 18, two spaces after the version.
+# One space leaves a NUL there, and Motive closes the socket before any pose.
+COOKIE = b"vrpn: ver. 07.39  0" + bytes(5)
 POS_HEADER = 24
 
 

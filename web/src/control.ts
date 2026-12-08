@@ -1,6 +1,6 @@
 import { parseCameraId } from "./cameras";
 
-export type CaptureCommand = "photo" | "record" | "record_start" | "record_stop";
+export type CaptureCommand = "photo" | "record" | "record_start" | "record_stop" | "sync";
 
 export type CameraLink = { readonly id: string; readonly recording: boolean };
 
@@ -11,6 +11,7 @@ export type CaptureNote = {
   takeId?: string;
   camera?: string;
   motion?: string;
+  still?: boolean;
 };
 
 export const AXIS_M = 0.05;
@@ -154,7 +155,8 @@ export function parseCommand(text: string): { command: CaptureCommand; camera: s
     value.command !== "photo" &&
     value.command !== "record" &&
     value.command !== "record_start" &&
-    value.command !== "record_stop"
+    value.command !== "record_stop" &&
+    value.command !== "sync"
   ) {
     return null;
   }
@@ -196,7 +198,8 @@ export function parseNote(text: string): CaptureNote | null {
     note.camera = camera;
   }
   if (typeof value.motion === "string" && value.motion.length > 0 && value.motion.length <= 500) note.motion = value.motion;
-  if (note.status === undefined && note.recording === undefined && note.motion === undefined) return null;
+  if (value.still === true) note.still = true;
+  if (note.status === undefined && note.recording === undefined && note.motion === undefined && note.still !== true) return null;
   return note;
 }
 

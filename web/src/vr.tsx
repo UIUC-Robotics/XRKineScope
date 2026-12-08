@@ -136,24 +136,24 @@ function VrApp() {
       </label>
       <div className="layers">
         <label>
-          <input type="checkbox" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
           Origin
+          <input type="checkbox" checked={showOrigin} onChange={(event) => setShowOrigin(event.target.checked)} />
         </label>
         <label>
-          <input type="checkbox" checked={showBodies} onChange={(event) => setShowBodies(event.target.checked)} />
           Rigid body markers
+          <input type="checkbox" checked={showBodies} onChange={(event) => setShowBodies(event.target.checked)} />
         </label>
         <label>
-          <input type="checkbox" checked={showAxes} onChange={(event) => setShowAxes(event.target.checked)} />
           Orientation axes
+          <input type="checkbox" checked={showAxes} onChange={(event) => setShowAxes(event.target.checked)} />
         </label>
         <label>
-          <input type="checkbox" checked={showMarkers} onChange={(event) => setShowMarkers(event.target.checked)} />
           Marker positions
+          <input type="checkbox" checked={showMarkers} onChange={(event) => setShowMarkers(event.target.checked)} />
         </label>
         <label>
-          <input type="checkbox" checked={showSent} onChange={(event) => setShowSent(event.target.checked)} />
           Stream
+          <input type="checkbox" checked={showSent} onChange={(event) => setShowSent(event.target.checked)} />
         </label>
         <label className="tune">
           <span>

@@ -48,6 +48,10 @@ export function recordBits(width: number, height: number, fps: number): number {
 
 // JPEG readback on the phone. 20 fps while watching, 10 fps while the encoder is running.
 export const PREVIEW_IDLE_MS = 50;
+export const PREVIEW_LONG_SIDE = 960;
+// shortcut: 1920 long side, a 4K still stalls undistort, raise this if the frozen frame is still soft.
+export const SYNC_LONG_SIDE = 1920;
+export const SYNC_JPEG_QUALITY = 0.92;
 export const PREVIEW_RECORD_MS = 100;
 
 export function previewDue(recording: boolean, elapsedMs: number): boolean {
