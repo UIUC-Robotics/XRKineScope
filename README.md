@@ -117,6 +117,8 @@ To sync an experiment with a phone clip, another process can `POST` start/stop o
 
 ## Device config and deps
 
+We developed XRKineScope with the CSL Studio OptiTrack motion capture system in the Autonomy Arena, running Motive 3.4. Other motion capture systems should be able to supply overlay data by sending points or poses in the format described in the [WebSocket ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API).
+
 Phone HTTPS needs `openssl`, live NatNet/VRPN needs Python 3, and baking overlays onto clips needs `ffmpeg`. Motive addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction uses `script/config.ini`. For NatNet, VRPN, and how Motive talks to the desktop, see [Motion capture streams](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams).
 
 ## Tests
