@@ -1,10 +1,25 @@
+<div align="center">
+
 # XRKineScope
 
-XRKineScope (Xtended-Reality Kinematic Scope) overlays kinematic robotics data on live phone screen using motion-capture tracking. Point a phone at an experiment in an OptiTrack volume to see measured axes, markers, rigid-bodies, and robotics postures in realtime. The phone captures stills and clips, best for debuging, data collection, and recording for presentation.
+[![CI](https://github.com/skim0119/XRKineScope/actions/workflows/ci.yml/badge.svg)](https://github.com/skim0119/XRKineScope/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Wiki](https://img.shields.io/badge/docs-wiki-0A66C2)](https://github.com/skim0119/XRKineScope/wiki)
 
-The first two pictures are screenshots of the running pages. The camera picture is a saved clip. The grid pictures are the tracking volume with Grid (Cartesian) or Grid (Cylinder) on.
+</div>
 
-## What you see
+XRKineScope (Xtended-Reality Kinematic Scope) overlays kinematic robotics data on a live phone screen using motion-capture tracking. Point a phone at an experiment in an OptiTrack volume to see measured axes, markers, rigid bodies, and robotics postures in real time. The phone captures stills and clips. It is best for debugging, data collection, and recording for presentation. Data moves over direct WebSockets (NatNet/VRPN into the workstation, ingest samples, phone pairing)—no ROS 2.
+
+## Contributing
+
+Ideas and contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## What you can do
+
+XRKineScope works on workstation (personal labtop or desktop connected to mocap network), streams the projection of the data onto the phone camera screen or device screen. The goal is to assist data collection and diagnostics for general kinematic experiments and robotics. Demonstration includes soft-arm robotics posture projection.
 
 <table>
   <tr>
@@ -17,9 +32,62 @@ The first two pictures are screenshots of the running pages. The camera picture 
   </tr>
 </table>
 
-The phone page asks for an ID, then opens the camera. Take image, Record, and Calibration are the controls. The phone picture stays the raw camera.
+The feature includes taking image or recording video.
 
-The desktop page shows that picture once a phone is connected. This shot is camera arm_cam1, with body arm_cam1 and four saved views. Data opacity is 52% and background contrast is 100%. Arrows are 5 cm, fins are 3.5 cm, and markers are 4 px. The red and green fins and the black dots are a posture on the ingest socket. Origin draws the world axes. Rigid body markers draws Motive marker sets. Orientation axes draws VRPN poses. Marker positions draws the unlabeled marker cloud. Stream draws points, poses, and rod fins that arrive on the ingest socket. Those switches are on in this shot. Take image and Record ask the selected phone to capture.
+> On the screen, there may be delay depending on the connection and the resolution of the cameras. During recording, data and video are fetched separately to the workstation and then rendered, so the **recorded video will look better quality** than what was seen on the screen.
+
+The first two pictures are screenshots of the running pages. The camera picture is a saved clip. The grid pictures are the tracking volume with Grid (Cartesian) or Grid (Cylinder) on.
+
+### Supporting data
+
+Projection includes marker points (fetched through NatNet), rigid-body markers and orientation axes (fetched through VRPN), the origin of the motion-capture volume, and posture from the ingest stream. Other data types—especially mesh or general 3D assets—are not implemented yet; see [issue #20](https://github.com/skim0119/XRKineScope/issues/20) if you want to help.
+
+### Ingest stream
+
+Motive covers markers and rigid bodies. For more generic projection, another program can send samples on a WebSocket, and the desktop **Stream** layer draws them on the phone picture. Supported kinds are point clouds, poses, and posture (a continuous SE3 rod: centerline plus director fins). An example of rod strain reconstruction, smoothing, and real-time posture projection is in `script/reconstruction.py`. Schema and language samples (Python, C++, Rust) are on the [Ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) wiki page.
+
+```mermaid
+flowchart LR
+  subgraph mocap [Motion capture Volume]
+    Dev1["Device 1<br>(phone, ipad, etc)"]
+    Dev2[Device 2]
+  end
+  Motive[Motive]
+  AppA[Custom program A]
+  AppB[Custom program B]
+  Server["XRKineScope<br>(Workstation)"]
+
+  Motive -->|markers, rigid bodies, axes| Server
+  AppA -->|points, poses, posture| Server
+  AppB -->|points, poses, posture| Server
+  Server -->|camera overlay| Dev1
+  Server -->|camera overlay| Dev2
+```
+
+## How to setup
+
+From the workstation, launch the program with:
+
+```
+npm install
+npm run dev
+```
+The workstation interface shows a QR code for the camera device (phone or iPad). That QR carries a one-time key so only a scanned device can join, which keeps random devices on the network from connecting.
+
+Phone camera calibration (lens, then pose sync to Motive):
+
+- Attach a rigid-body marker to the camera and keep it fixed relative to the lens. If that relative orientation changes, the calibration is no longer valid and must be redone. 
+- On the phone, pick or type a profile ID, turn on **Camera**, and allow access. **Take image**, **Record**, and **Calibration** are the controls; the live picture stays the raw camera.
+- Tap **Calibration** and run the checkerboard pass: board is **10 × 7** squares (**9 × 6** inner corners), **25 mm** edge; **Collect** → **Confirm** or **Retake**; gather **at least four** views, then **Complete**. Details: [phone page](https://github.com/skim0119/XRKineScope/wiki/Phone-page#checkerboard-lens-calibration).
+- On the desktop, select the same camera ID. With Motive streaming markers and the camera body pose, aim at **at least five** anchors, click **Space sync**, click each anchor in the freeze, then **Calibrate**. Pick the Motive rigid body on the first accepted view. Move and add more views. Details: [Space sync](https://github.com/skim0119/XRKineScope/wiki/Space-sync).
+
+### Overlay jitter (phone EIS)
+
+Phones often smooth the live picture with IMU-based hand-motion / EIS. That image path can disagree with the Motive-tracked rigid body on the phone, so overlays jitter under fast motion. Turning on a little smoothing for that rigid body in Motive can reduce the mismatch a bit. A proper fix is tracked in [issue #3](https://github.com/skim0119/XRKineScope/issues/3). 
+
+### Debug calibration
+
+One way to check the calibration is to turn on Grid (Cartesian) or Grid (Cylinder) under Advanced tools: if the lines sit on the floor and walls of the tracking volume as you move the phone, the pose is good.
 
 <table>
   <tr>
@@ -35,71 +103,25 @@ The desktop page shows that picture once a phone is connected. This shot is came
   </tr>
 </table>
 
-Grid (Cartesian) and Grid (Cylinder) are under Advanced tools. They draw when the camera body has a live pose. The spacing is 1 m, out to 8 m on x and y, and from the floor to 8 m. Red numbers mark the meters. Origin is on in these shots, so the red, green, and blue arrows sit on the world origin by the stool. Cartesian draws the floor and the two upright planes. Cylinder draws rings and spokes on the floor and the upright axis. The middle shot is the cartesian grid with background contrast pulled down.
+Grid (Cartesian) and Grid (Cylinder) are under Advanced tools. They draw when the camera body has a live pose. The spacing is 1 m, out to 8 m on x and y, and from the floor to 8 m. Red numbers mark the meters.
 
-## What you can do
+On the phone (and the desktop phone picture), we provide a few debug glances. Double-tap to cycle them; another double-tap clears.
 
-You can do the following from the two pages.
+- **Phone motion** — live IMU text, plus the camera rigid-body pose when Motive has it.
+- **Debug data** — fictitious streaming fixtures on screen (posture, rigid-body pose, and 3D points) for testing the draw path.
+- **World fixtures** — origin, floor grid, and a sample rod in mocap world. Needs a saved lens, Space sync, and a live camera body; use this to check that projection is working.
 
-- Name each phone, then save stills and clips under `captures/<phone id>/`.
-- Solve the lens from a checkerboard with 9 × 6 inner corners and 25 mm squares.
-- Mark anchors in several phone views to align the camera with Motive.
-- Turn Origin, Rigid bodies, Marker positions, and Stream on or off. Grid (Cartesian) and Grid (Cylinder) are under Advanced tools.
-- Double-tap the phone picture to cycle Phone motion, Debug figures, and World fixtures.
-- Send points, poses, and postures as JSON on a WebSocket.
-- Start and stop phone recording from another process with `POST /api/recording/start` and `POST /api/recording/stop`.
+## Remote control recording
 
-The pages live in `web/`.
+To sync an experiment with a phone clip, another process can `POST` start/stop on the workstation HTTP API (same host as the desktop page). That asks the paired phone to record without using the UI. There is no separate resume call—stop, then start again for the next take. Endpoints and curl examples: [Remote recording](https://github.com/skim0119/XRKineScope/wiki/Remote-recording).
 
-## Time a take from a script
+## Device config and deps
 
-With the phone connected and the camera on, another process can mark the experiment window:
-
-```
-curl -X POST 'http://127.0.0.1:8731/api/recording/start?camera=lab-cam'
-curl 'http://127.0.0.1:8731/api/recording?camera=lab-cam'
-curl -X POST 'http://127.0.0.1:8731/api/recording/stop?camera=lab-cam'
-```
-
-Each start/stop reply includes `serverDate`. Poll `/api/recording` until `recording` and `takeId` match the phone note. Pass `camera` as a query string or JSON body when more than one phone is connected.
-
-## Shared lab setup
-
-For live OptiTrack overlays, the cameras feed a workstation running [Motive](https://optitrack.com/software/motive/). XRKineScope reads marker positions and rigid-body poses from that workstation. See [OptiTrack's equipment documentation](https://docs.optitrack.com/) for camera setup and the [motion capture streams wiki page](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams) for the Motive-to-desktop connection.
-
-| Lab detail | Where to find it |
-| --- | --- |
-| OptiTrack cameras | **TODO** — List the installed camera models, link their manuals, and give the serial numbers or a link to the lab inventory. |
-| Tracking volume | **TODO** — Give the building, room, and name or description of the tracking area. |
-| Room and workstation access | **TODO** — Add the lab contact or request form for room access and explain how authorized users obtain a Motive workstation login. |
-
-## Open the pages
-
-CI uses Node.js 22. Phone HTTPS requires `openssl`, live NatNet and VRPN input requires Python 3, and drawing marker samples onto a saved clip requires `ffmpeg`. From the repository root:
-
-```
-npm ci
-npm run dev
-```
-
-Open the printed `http://127.0.0.1:8731` address on the controlling computer. On the phone or headset, scan the desktop pairing QR code. Verify that the HTTPS address belongs to that computer before accepting its local certificate. On the phone, [choose a profile and start the camera](https://github.com/skim0119/XRKineScope/wiki/Phone-page#camera-profile) to start streaming. Use **Pair another device** when a picture is already visible.
-
-Each computer runs its own desktop and pairs its own devices. The pairing link stays with the local certificate, so a server restart, a page reload, or the phone screen turning off does not require another scan. A reboot of this computer clears it. Keep it within the experiment team and scan again after a reboot. Internet access can stay enabled.
-
-The [Ingest API guide](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) covers local measurements and authenticated remote publishers.
-
-Once both pages are open, calibrate in this order.
-
-1. [Calibrate the phone lens with a checkerboard](https://github.com/skim0119/XRKineScope/wiki/Phone-page#checkerboard-lens-calibration).
-2. [Align the phone with Motive using anchor markers](https://github.com/skim0119/XRKineScope/wiki/Space-sync).
-
-Motive NatNet and VRPN addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction keeps its own file at `script/config.ini`.
-
-Phone capture, lens calibration, space sync, pose math, the VR arena, and the ingest WebSocket live in the [wiki](https://github.com/skim0119/XRKineScope/wiki).
+Phone HTTPS needs `openssl`, live NatNet/VRPN needs Python 3, and baking overlays onto clips needs `ffmpeg`. Motive addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction uses `script/config.ini`. For NatNet, VRPN, and how Motive talks to the desktop, see [Motion capture streams](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams).
 
 ## Tests
 
-`.github/workflows/ci.yml` runs these commands on Ubuntu when you push the branch or open a pull request.
+CI uses Node.js 22. `.github/workflows/ci.yml` runs these commands on Ubuntu when you push the branch or open a pull request.
 
 From the repository root:
 
@@ -111,14 +133,6 @@ npm run test:browser
 
 `npm test` runs the web unit tests. The integration test starts the dev server and checks the camera socket, the marker socket, and the ingest socket. The browser test opens the phone page and the desktop page in Chromium. The integration test and the browser test keep calibration files in a temporary directory.
 
-Install Chromium once before the browser test.
-
-```
-npx playwright install chromium
-```
-
-The browser test uses a fake camera. It does not need a phone, Motive, or a checkerboard.
-
 ## Technical notes
 
 | Wiki page | Contents |
@@ -129,3 +143,4 @@ The browser test uses a fake camera. It does not need a phone, Motive, or a chec
 | [Phone pose](https://github.com/skim0119/XRKineScope/wiki/Phone-pose) | Extrinsics math, body offset, live projection, VRPN |
 | [Motion capture streams](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams) | NatNet vs VRPN, Motive wiring, host discovery, overlay layers |
 | [Ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) | Measurement WebSocket schema and Python / C++ / Rust samples |
+| [Remote recording](https://github.com/skim0119/XRKineScope/wiki/Remote-recording) | HTTP start/stop of phone clips from an experiment script |

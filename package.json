@@ -1,5 +1,6 @@
 {
   "private": true,
+  "license": "MIT",
   "workspaces": ["web"],
   "scripts": {
     "typecheck": "tsc -p web",
