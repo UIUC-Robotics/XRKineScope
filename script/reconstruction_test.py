@@ -52,6 +52,9 @@ class ConfigTest(unittest.TestCase):
         rec.on_key(app, ord(" "))
         self.assertFalse(next(body.include for body in spec.bodies if body.name == "arm_L2"))
         self.assertTrue(next(body.include for body in spec.bodies if body.name == "arm_base"))
+        rec.on_key(app, ord("f"))
+        self.assertTrue(next(body.flip for body in spec.bodies if body.name == "arm_L2"))
+        self.assertFalse(next(body.flip for body in spec.bodies if body.name == "arm_base"))
 
     def test_move_exchanges_arclength_and_save_roundtrip(self):
         spec = rec.load_config(Path(__file__).with_name("config.ini"))
@@ -75,6 +78,10 @@ class ConfigTest(unittest.TestCase):
                 [(body.name, body.arclength_m) for body in ordered],
             )
             self.assertIn("length_m = 0.27", path.read_text())
+            next(body for body in spec.bodies if body.name == "arm_L2").flip = True
+            rec.save_bodies(path, spec.bodies)
+            self.assertTrue(next(body.flip for body in rec.load_config(path).bodies if body.name == "arm_L2"))
+            self.assertFalse(next(body.flip for body in rec.load_config(path).bodies if body.name == "arm_base"))
 
     def test_reload_applies_the_file_and_drops_the_link(self):
         class Link:
@@ -153,6 +160,32 @@ class MeasureTest(unittest.TestCase):
             rec.measure_frame(spec, {"arm_base": identity})
         with self.assertRaises(rec.MeasurementError):
             rec.measure_frame(spec, {"arm_base": identity, "arm_tip": identity})
+
+    def test_body_line_can_flip_the_normal(self):
+        kept = rec._body("arm_L2", "0.128100, yes")
+        self.assertFalse(kept.flip)
+        self.assertTrue(rec._body("arm_L2", "0.128100, yes, flip").flip)
+        straight = rec._body("arm_L2", "0.128100, no, no")
+        self.assertFalse(straight.include)
+        self.assertFalse(straight.flip)
+        with self.assertRaises(ValueError):
+            rec._body("arm_L2", "0.128100, yes, backwards")
+
+    def test_flip_turns_the_normal_about_the_tangent(self):
+        spec = spec_with([
+            rec.Body("arm_base", 0.0, True),
+            rec.Body("arm_tip", 0.2, True, True),
+        ])
+        spec.length_m = 0.3
+        spec.tangent = np.array([0.0, 0.0, 1.0])
+        spec.normal = np.array([1.0, 0.0, 0.0])
+        frame = rec.measure_frame(spec, {
+            "arm_base": pose([0, 0, 0], Rotation.identity()),
+            "arm_tip": pose([0, 0, 0.2], Rotation.identity()),
+        })
+        np.testing.assert_allclose(frame.positions[:, 1], [0, 0, 0.2], atol=1e-8)
+        np.testing.assert_allclose(frame.directors[:, :, 0], np.eye(3), atol=1e-8)
+        np.testing.assert_allclose(frame.directors[:, :, 1], np.diag([-1.0, -1.0, 1.0]), atol=1e-8)
 
     def test_vector_normal_sets_the_red_fin(self):
         spec = spec_with([rec.Body("arm_base", 0.0, True)])

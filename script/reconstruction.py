@@ -47,6 +47,7 @@ class Body:
     name: str
     arclength_m: float
     include: bool
+    flip: bool = False
 
 
 @dataclass
@@ -173,11 +174,13 @@ def measure_frame(spec: Spec, poses: dict[str, Pose]) -> Frame:
             f"{rows[-1].name} is {stations[-1]:.3f} m from the clamp, past length_m {spec.length_m:.3f}"
         )
     basis = material_basis(spec.tangent, spec.normal)
-    clamp_rotation, origin = body_rotation(poses[rows[0].name], basis)
+    # Half-turn about the tangent: the red fin points the other way and the frame stays right-handed.
+    turned = basis @ np.diag([-1.0, -1.0, 1.0])
+    clamp_rotation, origin = body_rotation(poses[rows[0].name], turned if rows[0].flip else basis)
     positions = []
     directors = []
     for body in rows:
-        rotation, point = body_rotation(poses[body.name], basis)
+        rotation, point = body_rotation(poses[body.name], turned if body.flip else basis)
         positions.append(clamp_rotation.T @ (point - origin))
         # PyElastica directors map lab coordinates into the material frame.
         directors.append(rotation.T @ clamp_rotation)
@@ -278,8 +281,8 @@ def _number(parser: configparser.ConfigParser, section: str, key: str) -> float:
 
 def _body(name: str, value: str) -> Body:
     parts = [part.strip() for part in value.split(",")]
-    if len(parts) not in (1, 2):
-        raise ValueError(f"{name} must be arclength, yes|no")
+    if len(parts) not in (1, 2, 3):
+        raise ValueError(f"{name} must be arclength, yes|no, flip")
     try:
         arclength = float(parts[0])
     except ValueError as error:
@@ -287,11 +290,17 @@ def _body(name: str, value: str) -> Body:
     if not np.isfinite(arclength) or arclength < 0:
         raise ValueError(f"{name} arclength must be >= 0")
     if len(parts) == 1:
-        return Body(name, arclength, True)
+        return Body(name, arclength, True, False)
     flag = parts[1].lower()
     if flag not in {"yes", "no", "true", "false", "1", "0", "on", "off"}:
         raise ValueError(f"{name} include must be yes or no")
-    return Body(name, arclength, flag in {"yes", "true", "1", "on"})
+    flip = False
+    if len(parts) == 3:
+        normal = parts[2].lower()
+        if normal not in {"flip", "no"}:
+            raise ValueError(f"{name} normal must be flip or no")
+        flip = normal == "flip"
+    return Body(name, arclength, flag in {"yes", "true", "1", "on"}, flip)
 
 
 def load_config(path: Path) -> Spec:
@@ -351,7 +360,7 @@ def save_bodies(path: Path, bodies: list[Body]) -> None:
     text = path.read_text()
     for body in bodies:
         pattern = re.compile(rf"^([ \t]*{re.escape(body.name)}[ \t]*=[ \t]*).*$", re.M)
-        value = f"{body.arclength_m:.6f}, {'yes' if body.include else 'no'}"
+        value = f"{body.arclength_m:.6f}, {'yes' if body.include else 'no'}{', flip' if body.flip else ''}"
         text, count = pattern.subn(rf"\g<1>{value}", text, count=1)
         if count != 1:
             raise ValueError(f"config is missing {body.name}")
@@ -581,7 +590,9 @@ def snapshot_token(app: App):
         for name, pose in sorted(app.poses.items())
         if name in names
     )
-    body_part = tuple((body.name, round(body.arclength_m, 6), body.include) for body in app.spec.bodies)
+    body_part = tuple(
+        (body.name, round(body.arclength_m, 6), body.include, body.flip) for body in app.spec.bodies
+    )
     return (app.generation, body_part, pose_part, app.connected)
 
 
@@ -612,20 +623,21 @@ def draw(stdscr, app: App) -> None:
         f"reconstruction  {link}  {app.spec.url}",
         app.note,
         "",
-        "     use  body          s (m)   pose",
+        "     use f body          s (m)   pose",
     ]
     for index, body in enumerate(rows):
         mark = ">" if body.name == app.selected else " "
         used = "x" if body.include else " "
+        fin = "f" if body.flip else " "
         lines.append(
-            f"{mark} {index + 1:2} [{used}]  {body.name:<12} {body.arclength_m:7.3f}  {pose_label(app, body, rows)}"
+            f"{mark} {index + 1:2} [{used}] {fin} {body.name:<12} {body.arclength_m:7.3f}  {pose_label(app, body, rows)}"
         )
     known = {body.name for body in rows}
     extras = [name for name in sorted(app.poses or {}) if name not in known]
     lines.append("")
     if extras:
         lines.append("also live: " + ", ".join(extras))
-    lines.append("up/down select   J/K move   space include   w save   r reload   q quit")
+    lines.append("up/down select   J/K move   space include   f flip normal   w save   r reload   q quit")
     for index, line in enumerate(lines):
         if index >= height - 1 or width < 2:
             break
@@ -654,6 +666,10 @@ def on_key(app: App, key: int) -> None:
         for body in app.spec.bodies:
             if body.name == app.selected:
                 body.include = not body.include
+    elif key == ord("f"):
+        for body in app.spec.bodies:
+            if body.name == app.selected:
+                body.flip = not body.flip
     elif key == ord("w"):
         try:
             save_bodies(app.path, app.spec.bodies)
@@ -741,7 +757,10 @@ async def fit_loop(app: App) -> None:
             await asyncio.sleep(0.05)
             continue
         generation, body_part, _poses, _connected = token
-        spec = replace(app.spec, bodies=[Body(body.name, body.arclength_m, body.include) for body in app.spec.bodies])
+        spec = replace(
+            app.spec,
+            bodies=[Body(body.name, body.arclength_m, body.include, body.flip) for body in app.spec.bodies],
+        )
         poses = {name: Pose(pose.position.copy(), pose.quaternion.copy()) for name, pose in app.poses.items()}
         guess = app.guess if app.guess_sig == body_part else None
         rod = app.rod
