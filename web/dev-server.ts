@@ -156,7 +156,7 @@ export function xrkDev(): Plugin {
       server.httpServer.once("listening", () => {
         const bound = server.httpServer?.address();
         const port = typeof bound === "object" && bound ? bound.port : httpPort();
-        console.log(`xrkinescope http://127.0.0.1:${port}`);
+        console.log(`XRKineScope http://127.0.0.1:${port}`);
         let vrpn: ChildProcess | null = null;
         const configuredHost = vrpnHost();
         const natnet = listenNatNet(relay, (host) => {
@@ -170,10 +170,10 @@ export function xrkDev(): Plugin {
         });
         attachIngest(ingestHttp, relay);
         ingestHttp.on("error", (error) => {
-          console.log(`xrkinescope ingest unavailable: ${error.message}`);
+          console.log(`XRKineScope ingest unavailable: ${error.message}`);
         });
         ingestHttp.listen(ingestPort(), "127.0.0.1", () => {
-          console.log(`xrkinescope ingest ws://127.0.0.1:${ingestPort()}/v1/ingest`);
+          console.log(`XRKineScope ingest ws://127.0.0.1:${ingestPort()}/v1/ingest`);
         });
         server.httpServer?.on("close", () => {
           natnet.kill();
@@ -206,10 +206,10 @@ export function xrkDev(): Plugin {
         });
         attachRelay(httpsServer, relay, pairing);
         httpsServer.on("error", (error) => {
-          console.log(`xrkinescope https unavailable: ${error.message}`);
+          console.log(`XRKineScope https unavailable: ${error.message}`);
         });
         httpsServer.listen(tls, "0.0.0.0", () => {
-          for (const host of hosts) console.log(`xrkinescope https://${host}:${tls}`);
+          for (const host of hosts) console.log(`XRKineScope https://${host}:${tls}`);
         });
         server.httpServer?.on("close", () => {
           httpsServer.close();
@@ -509,7 +509,7 @@ async function bakeSavedTake(
   const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
   const file = basename(cameraPath);
   const temp = join(dirname(cameraPath), `.${file}.baking${ext}`);
-  console.log(`xrkinescope bake ${file}`);
+  console.log(`XRKineScope bake ${file}`);
   let shown = 0;
   const baked = await bakeFrames(raw, temp, paint, (index, total) => {
     const now = Date.now();
@@ -518,21 +518,21 @@ async function bakeSavedTake(
     console.log(bakeProgress(file, index, total));
   });
   if (!baked) {
-    console.log(`xrkinescope bake ${file} failed`);
+    console.log(`XRKineScope bake ${file} failed`);
     return false;
   }
   await rename(temp, cameraPath);
-  console.log(`xrkinescope bake ${file} done`);
+  console.log(`XRKineScope bake ${file} done`);
   return true;
 }
 
 function bakeProgress(file: string, index: number, total: number): string {
   const done = index + 1;
-  if (!(total > 0)) return `xrkinescope bake ${file} ${done}`;
+  if (!(total > 0)) return `XRKineScope bake ${file} ${done}`;
   const pct = Math.min(100, Math.round((done / total) * 100));
   const slots = 20;
   const filled = Math.min(slots, Math.round((pct / 100) * slots));
-  return `xrkinescope bake ${file} [${"#".repeat(filled)}${"-".repeat(slots - filled)}] ${pct}% ${done}/${total}`;
+  return `XRKineScope bake ${file} [${"#".repeat(filled)}${"-".repeat(slots - filled)}] ${pct}% ${done}/${total}`;
 }
 
 function jsonPathFor(cameraPath: string): string {
@@ -1034,7 +1034,7 @@ function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProces
       if (!points) continue;
       if (!reported) {
         reported = true;
-        console.log(`xrkinescope natnet ${points.length} markers`);
+        console.log(`XRKineScope natnet ${points.length} markers`);
       }
       publishMarkers(relay, JSON.stringify({ kind: "markers", points }));
     }
@@ -1042,12 +1042,12 @@ function listenNatNet(relay: Relay, onHost: (host: string) => void): ChildProces
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => {
     const text = chunk.trim();
-    if (text) console.log(`xrkinescope natnet ${text}`);
+    if (text) console.log(`XRKineScope natnet ${text}`);
   });
   child.on("error", (error) => {
-    console.log(`xrkinescope natnet unavailable: ${error.message}`);
+    console.log(`XRKineScope natnet unavailable: ${error.message}`);
   });
-  console.log(`xrkinescope natnet ${group}:${port}`);
+  console.log(`XRKineScope natnet ${group}:${port}`);
   return child;
 }
 
@@ -1107,7 +1107,7 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
     if (held && !poseMoved(held, pose)) return;
     if (!announced) {
       announced = true;
-      console.log(`xrkinescope vrpn ${host} ${pose.name}`);
+      console.log(`XRKineScope vrpn ${host} ${pose.name}`);
     }
     queued.set(stream, pose);
     if (forwardTimer !== null) return;
@@ -1128,7 +1128,7 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => {
     const text = chunk.trim();
-    if (text) console.log(`xrkinescope vrpn ${text}`);
+    if (text) console.log(`XRKineScope vrpn ${text}`);
   });
   const stale = setInterval(() => {
     const now = Date.now();
@@ -1154,10 +1154,10 @@ function listenVrpn(relay: Relay, host: string): ChildProcess {
   };
   child.on("exit", stop);
   child.on("error", (error) => {
-    console.log(`xrkinescope vrpn unavailable: ${error.message}`);
+    console.log(`XRKineScope vrpn unavailable: ${error.message}`);
     stop();
   });
-  console.log(`xrkinescope vrpn ${host}:${port}`);
+  console.log(`XRKineScope vrpn ${host}:${port}`);
   return child;
 }
 
