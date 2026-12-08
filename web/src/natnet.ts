@@ -17,7 +17,7 @@ const DUPLICATE_SET = "all";
 // Position xyz plus quaternion xyzw. A body record is longer; the size field skips the rest.
 const POSE_BYTES = 28;
 
-export function markersFromNatNet(packet: Uint8Array): CloudPoint[] | null {
+export function markersFromNatNet(packet: Uint8Array): readonly CloudPoint[] | null {
   return natNetFrame(packet)?.points ?? null;
 }
 
