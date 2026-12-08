@@ -2,12 +2,12 @@
 
 # XRKineScope
 
-[![CI](https://github.com/skim0119/XRKineScope/actions/workflows/ci.yml/badge.svg)](https://github.com/skim0119/XRKineScope/actions/workflows/ci.yml)
+[![CI](https://github.com/UIUC-Robotics/XRKineScope/actions/workflows/ci.yml/badge.svg)](https://github.com/UIUC-Robotics/XRKineScope/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
-[![Wiki](https://img.shields.io/badge/docs-wiki-0A66C2)](https://github.com/skim0119/XRKineScope/wiki)
+[![Wiki](https://img.shields.io/badge/docs-wiki-0A66C2)](https://github.com/UIUC-Robotics/XRKineScope/wiki)
 
 </div>
 
@@ -40,11 +40,11 @@ The first two pictures are screenshots of the running pages. The camera picture 
 
 ### Supporting data
 
-Projection includes marker points (fetched through NatNet), rigid-body markers and orientation axes (fetched through VRPN), the origin of the motion-capture volume, and posture from the ingest stream. Other data types—especially mesh or general 3D assets—are not implemented yet; see [issue #20](https://github.com/skim0119/XRKineScope/issues/20) if you want to help.
+Projection includes marker points (fetched through NatNet), rigid-body markers and orientation axes (fetched through VRPN), the origin of the motion-capture volume, and posture from the ingest stream. Other data types—especially mesh or general 3D assets—are not implemented yet; see [issue #20](https://github.com/UIUC-Robotics/XRKineScope/issues/20) if you want to help.
 
 ### Ingest stream
 
-Motive covers markers and rigid bodies. For more generic projection, another program can send samples on a WebSocket, and the desktop **Stream** layer draws them on the phone picture. Supported kinds are point clouds, poses, and posture (a continuous SE3 rod: centerline plus director fins). An example of rod strain reconstruction, smoothing, and real-time posture projection is in `script/reconstruction.py`. Schema and language samples (Python, C++, Rust) are on the [Ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) wiki page.
+Motive covers markers and rigid bodies. For more generic projection, another program can send samples on a WebSocket, and the desktop **Stream** layer draws them on the phone picture. Supported kinds are point clouds, poses, and posture (a continuous SE3 rod: centerline plus director fins). An example of rod strain reconstruction, smoothing, and real-time posture projection is in `script/reconstruction.py`. Schema and language samples (Python, C++, Rust) are on the [Ingest API](https://github.com/UIUC-Robotics/XRKineScope/wiki/Ingest-API) wiki page.
 
 ```mermaid
 flowchart LR
@@ -78,12 +78,12 @@ Phone camera calibration (lens, then pose sync to Motive):
 
 - Attach a rigid-body marker to the camera and keep it fixed relative to the lens. If that relative orientation changes, the calibration is no longer valid and must be redone. 
 - On the phone, pick or type a profile ID, turn on **Camera**, and allow access. **Take image**, **Record**, and **Calibration** are the controls; the live picture stays the raw camera.
-- Tap **Calibration** and run the checkerboard pass: board is **10 × 7** squares (**9 × 6** inner corners), **25 mm** edge; **Collect** → **Confirm** or **Retake**; gather **at least four** views, then **Complete**. Details: [phone page](https://github.com/skim0119/XRKineScope/wiki/Phone-page#checkerboard-lens-calibration).
-- On the desktop, select the same camera ID. With Motive streaming markers and the camera body pose, aim at **at least five** anchors, click **Space sync**, click each anchor in the freeze, then **Calibrate**. Pick the Motive rigid body on the first accepted view. Move and add more views. Details: [Space sync](https://github.com/skim0119/XRKineScope/wiki/Space-sync).
+- Tap **Calibration** and run the checkerboard pass: board is **10 × 7** squares (**9 × 6** inner corners), **25 mm** edge; **Collect** → **Confirm** or **Retake**; gather **at least four** views, then **Complete**. Details: [phone page](https://github.com/UIUC-Robotics/XRKineScope/wiki/Phone-page#checkerboard-lens-calibration).
+- On the desktop, select the same camera ID. With Motive streaming markers and the camera body pose, aim at **at least five** anchors, click **Space sync**, click each anchor in the freeze, then **Calibrate**. Pick the Motive rigid body on the first accepted view. Move and add more views. Details: [Space sync](https://github.com/UIUC-Robotics/XRKineScope/wiki/Space-sync).
 
 ### Overlay jitter (phone EIS)
 
-Phones often smooth the live picture with IMU-based hand-motion / EIS. That image path can disagree with the Motive-tracked rigid body on the phone, so overlays jitter under fast motion. Turning on a little smoothing for that rigid body in Motive can reduce the mismatch a bit. A proper fix is tracked in [issue #3](https://github.com/skim0119/XRKineScope/issues/3). 
+Phones often smooth the live picture with IMU-based hand-motion / EIS. That image path can disagree with the Motive-tracked rigid body on the phone, so overlays jitter under fast motion. Turning on a little smoothing for that rigid body in Motive can reduce the mismatch a bit. A proper fix is tracked in [issue #3](https://github.com/UIUC-Robotics/XRKineScope/issues/3).
 
 ### Debug calibration
 
@@ -113,13 +113,13 @@ On the phone (and the desktop phone picture), we provide a few debug glances. Do
 
 ## Remote control recording
 
-To sync an experiment with a phone clip, another process can `POST` start/stop on the workstation HTTP API (same host as the desktop page). That asks the paired phone to record without using the UI. There is no separate resume call—stop, then start again for the next take. Endpoints and curl examples: [Remote recording](https://github.com/skim0119/XRKineScope/wiki/Remote-recording).
+To sync an experiment with a phone clip, another process can `POST` start/stop on the workstation HTTP API (same host as the desktop page). That asks the paired phone to record without using the UI. There is no separate resume call—stop, then start again for the next take. Endpoints and curl examples: [Remote recording](https://github.com/UIUC-Robotics/XRKineScope/wiki/Remote-recording).
 
 ## Device config and deps
 
-We developed XRKineScope with the CSL Studio OptiTrack motion capture system in the Autonomy Arena, running Motive 3.4. Other motion capture systems should be able to supply overlay data by sending points or poses in the format described in the [WebSocket ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API).
+We developed XRKineScope with the CSL Studio OptiTrack motion capture system in the Autonomy Arena, running Motive 3.4. Other motion capture systems should be able to supply overlay data by sending points or poses in the format described in the [WebSocket ingest API](https://github.com/UIUC-Robotics/XRKineScope/wiki/Ingest-API).
 
-Phone HTTPS needs `openssl`, live NatNet/VRPN needs Python 3, and baking overlays onto clips needs `ffmpeg`. Motive addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction uses `script/config.ini`. For NatNet, VRPN, and how Motive talks to the desktop, see [Motion capture streams](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams).
+Phone HTTPS needs `openssl`, live NatNet/VRPN needs Python 3, and baking overlays onto clips needs `ffmpeg`. Motive addresses live in root `config.ini`. Lens and camera pose state live in root `cameras.json` and `calibration-cache.json`. Rod reconstruction uses `script/config.ini`. For NatNet, VRPN, and how Motive talks to the desktop, see [Motion capture streams](https://github.com/UIUC-Robotics/XRKineScope/wiki/Motion-capture-streams).
 
 ## Tests
 
@@ -139,10 +139,10 @@ npm run test:browser
 
 | Wiki page | Contents |
 | --- | --- |
-| [Phone page](https://github.com/skim0119/XRKineScope/wiki/Phone-page#camera-profile) | Camera profile, capture, debug glances, checkerboard lens calibration |
-| [VR arena](https://github.com/skim0119/XRKineScope/wiki/VR-arena) | Headset session, rigid-body origin, overlay controls |
-| [Space sync](https://github.com/skim0119/XRKineScope/wiki/Space-sync) | Pairing picture clicks with Motive markers on the desktop |
-| [Phone pose](https://github.com/skim0119/XRKineScope/wiki/Phone-pose) | Extrinsics math, body offset, live projection, VRPN |
-| [Motion capture streams](https://github.com/skim0119/XRKineScope/wiki/Motion-capture-streams) | NatNet vs VRPN, Motive wiring, host discovery, overlay layers |
-| [Ingest API](https://github.com/skim0119/XRKineScope/wiki/Ingest-API) | Measurement WebSocket schema and Python / C++ / Rust samples |
-| [Remote recording](https://github.com/skim0119/XRKineScope/wiki/Remote-recording) | HTTP start/stop of phone clips from an experiment script |
+| [Phone page](https://github.com/UIUC-Robotics/XRKineScope/wiki/Phone-page#camera-profile) | Camera profile, capture, debug glances, checkerboard lens calibration |
+| [VR arena](https://github.com/UIUC-Robotics/XRKineScope/wiki/VR-arena) | Headset session, rigid-body origin, overlay controls |
+| [Space sync](https://github.com/UIUC-Robotics/XRKineScope/wiki/Space-sync) | Pairing picture clicks with Motive markers on the desktop |
+| [Phone pose](https://github.com/UIUC-Robotics/XRKineScope/wiki/Phone-pose) | Extrinsics math, body offset, live projection, VRPN |
+| [Motion capture streams](https://github.com/UIUC-Robotics/XRKineScope/wiki/Motion-capture-streams) | NatNet vs VRPN, Motive wiring, host discovery, overlay layers |
+| [Ingest API](https://github.com/UIUC-Robotics/XRKineScope/wiki/Ingest-API) | Measurement WebSocket schema and Python / C++ / Rust samples |
+| [Remote recording](https://github.com/UIUC-Robotics/XRKineScope/wiki/Remote-recording) | HTTP start/stop of phone clips from an experiment script |

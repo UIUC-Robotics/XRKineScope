@@ -1,6 +1,6 @@
 # Contributing to XRKineScope
 
-Ideas and contributions are welcome—bug reports, docs, small fixes, and feature work. Open an issue to talk through an idea, or pick up a [good first issue](https://github.com/skim0119/XRKineScope/labels/good%20first%20issue) if you want a concrete starting point.
+Ideas and contributions are welcome—bug reports, docs, small fixes, and feature work. Open an issue to talk through an idea, or pick up a [good first issue](https://github.com/UIUC-Robotics/XRKineScope/labels/good%20first%20issue) if you want a concrete starting point.
 
 Students with read access can contribute through a fork. You can use Git or GitHub Desktop for the steps below. Maintainers use Graphite for their own stacks.
 
