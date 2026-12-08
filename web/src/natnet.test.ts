@@ -62,17 +62,17 @@ it("reads a rigid body pose after the unlabeled cloud and skips the rest of its 
   const pose = new Uint8Array([
     ...i32(1),
     ...i32(38),
-    ...i32(72),
+    ...i32(1),
     ...vec(0.25, 0.5, 1.5),
     ...f32(0),
     ...f32(0),
     ...f32(0),
     ...f32(2),
-    ...new Uint8Array(44),
+    ...f32(0), 1, 0,
   ]);
   const frame = packet([i32(10), i32(1), i32(arm.length), arm, i32(0), i32(0), pose]);
   expect(natNetFrame(frame)?.sets).toEqual(["arm_cam1"]);
   expect(natNetFrame(frame)?.bodies).toEqual([
-    { id: 38, position_m: [0.25, 0.5, 1.5], rotation: [0, 0, 0, 1] },
+    { id: 1, position_m: [0.25, 0.5, 1.5], rotation: [0, 0, 0, 1] },
   ]);
 });

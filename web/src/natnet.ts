@@ -14,8 +14,8 @@ export type NatNetFrame = {
 
 // Motive's "all" set repeats the other sets.
 const DUPLICATE_SET = "all";
-// Position xyz plus quaternion xyzw. A body record is longer; the size field skips the rest.
-const POSE_BYTES = 28;
+// NatNet 4.1 body: ID, position, quaternion, mean marker error, tracking flags.
+const BODY_BYTES = 38;
 
 export function markersFromNatNet(packet: Uint8Array): readonly CloudPoint[] | null {
   return natNetFrame(packet)?.points ?? null;
@@ -75,16 +75,16 @@ function readBodies(view: DataView, offset: number): NatNetBody[] {
   if (offset === view.byteLength) return [];
   const count = readI32(view, offset);
   if (count === null || count < 0 || count > 200) return [];
-  offset += 4;
+  const size = readI32(view, offset + 4);
+  offset += 8;
+  if (size !== count * BODY_BYTES || offset + size > view.byteLength) return [];
   const bodies: NatNetBody[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const id = readI32(view, offset);
-    const size = readI32(view, offset + 4);
-    if (id === null || size === null || size < POSE_BYTES || offset + 8 + size > view.byteLength) return bodies;
-    const position = readVec3(view, offset + 8);
-    const rotation = readQuat(view, offset + 20);
+  for (let index = 0; index < count; index++, offset += BODY_BYTES) {
+    if (!(view.getUint16(offset + 36, true) & 1)) continue;
+    const id = view.getInt32(offset, true);
+    const position = readVec3(view, offset + 4);
+    const rotation = readQuat(view, offset + 16);
     if (position && rotation) bodies.push({ id, position_m: position, rotation });
-    offset += 8 + size;
   }
   return bodies;
 }
