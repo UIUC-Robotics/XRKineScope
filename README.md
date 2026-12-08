@@ -72,7 +72,7 @@ From the workstation, launch the program with:
 npm install
 npm run dev
 ```
-The workstation interface shows a QR code for the camera device (phone or iPad). That QR carries a one-time key so only a scanned device can join, which keeps random devices on the network from connecting.
+Scan the QR code on the workstation with your phone or iPad to pair it. The code is reusable, so share it only with people who should be able to pair a device.
 
 Phone camera calibration (lens, then pose sync to Motive):
 
